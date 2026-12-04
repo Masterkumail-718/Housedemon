@@ -1,0 +1,6 @@
+Content/HouseDemon_PanelMoves/DemonPoseBlend.uasset filter=lfs diff=lfs merge=lfs -text
+Content/HouseDemon_PanelMoves/DemonRunCycle.uasset filter=lfs diff=lfs merge=lfs -text
+Content/HouseDemon_PanelMoves/DemonWalkCycle.uasset filter=lfs diff=lfs merge=lfs -text
+Content/HouseDemon_PanelMoves/HouseDemonWalk.uasset filter=lfs diff=lfs merge=lfs -text
+Content/HouseDemon_PanelMoves/LookAround.uasset filter=lfs diff=lfs merge=lfs -text
+Content/HouseDemon_PanelMoves/ZombieScream.uasset filter=lfs diff=lfs merge=lfs -text

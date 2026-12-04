@@ -1,0 +1,244 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/GameModeBase.h"
+#include "GameFramework/HUD.h"
+#include "GameFramework/PlayerController.h"
+#include "SavingChild.generated.h"
+
+class UBoxComponent;
+class UCameraComponent;
+class UPointLightComponent;
+class USpotLightComponent;
+class USphereComponent;
+class UStaticMeshComponent;
+class SWidget;
+class SWidgetSwitcher;
+class UGeometryCacheComponent;
+
+// Object channel declared as DemonPickupCollision in DefaultEngine.ini.
+inline constexpr ECollisionChannel DemonPickupCollisionChannel = ECC_GameTraceChannel1;
+
+USTRUCT()
+struct FHouseInventoryItem
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FString Name;
+
+    UPROPERTY()
+    TObjectPtr<UStaticMesh> Mesh = nullptr;
+
+    UPROPERTY()
+    FTransform MeshTransform = FTransform::Identity;
+
+    bool IsOccupied() const { return !Name.IsEmpty(); }
+};
+
+UCLASS()
+class AHouseDoor : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    AHouseDoor();
+    void Tick(float DeltaSeconds) override;
+    void Toggle();
+    FString GetPrompt() const;
+
+private:
+    UPROPERTY(VisibleAnywhere)
+    TObjectPtr<UStaticMeshComponent> DoorMesh;
+
+    UPROPERTY(EditAnywhere, Category = "Door")
+    FString DoorName = TEXT("door");
+
+    UPROPERTY(EditAnywhere, Category = "Door")
+    FRotator OpenOffset = FRotator(0.0, 95.0, 0.0);
+
+    UPROPERTY(EditAnywhere, Category = "Door", meta = (ClampMin = "0"))
+    float CollisionWidth = 0.0f;
+
+    UPROPERTY(EditAnywhere, Category = "Door")
+    float CollisionYaw = 0.0f;
+
+    void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere)
+    TObjectPtr<UBoxComponent> DoorCollision;
+
+    FQuat ClosedRotation = FQuat::Identity;
+    float MotionAlpha = 0.0f;
+    bool bWantsOpen = false;
+};
+
+UCLASS()
+class AHousePickup : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    AHousePickup();
+    const FString& GetItemName() const { return ItemName; }
+    FHouseInventoryItem ToInventoryItem() const;
+    void StartDroppedPhysics(const FHouseInventoryItem& Item, const FTransform& BodyTransform,
+        const FVector& HalfExtent, const FVector& LaunchVelocity);
+
+private:
+    UPROPERTY(VisibleAnywhere)
+    TObjectPtr<UStaticMeshComponent> ItemMesh;
+
+    UPROPERTY(VisibleAnywhere)
+    TObjectPtr<USphereComponent> ItemFocus;
+
+    UPROPERTY(VisibleAnywhere)
+    TObjectPtr<UPointLightComponent> Marker;
+    
+    UPROPERTY(EditAnywhere, Category = "Inventory")
+    FString ItemName = TEXT("Item");
+};
+
+UCLASS()
+class ASavingChildCharacter : public ACharacter
+{
+    GENERATED_BODY()
+
+public:
+    ASavingChildCharacter();
+    void Tick(float DeltaSeconds) override;
+    AActor* TraceFocus() const;
+    const TArray<FHouseInventoryItem>& GetInventory() const { return Inventory; }
+    int32 GetSelectedSlot() const { return SelectedSlot; }
+    bool HasFreeInventorySlot() const;
+    FString GetNotice() const;
+    bool IsFlashlightOn() const;
+    void SetTorchIntensity(int32 Level);
+    static constexpr int32 TorchIntensityLevels = 4;
+    void ResetToggleSprint() { bSprintToggled = false; }
+    FVector GetEyesLocation() const;
+    bool IsCaptureProtected() const;
+    bool IsBeingCaptured() const { return bBeingCaptured; }
+    bool BeginCapture(UGeometryCacheComponent* DemonMesh, const TArray<FVector>& Destinations);
+
+    static constexpr int32 InventoryCapacity = 5;
+
+protected:
+    void BeginPlay() override;
+    void SetupPlayerInputComponent(UInputComponent* Input) override;
+    void OnStartCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
+    void OnEndCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
+
+private:
+    void MoveForward(float Value);
+    void MoveRight(float Value);
+    void Interact();
+    void DropSelectedItem();
+    void SelectInventorySlot(int32 Slot);
+    void UpdateHeldItem(float DeltaSeconds);
+    void ToggleFlashlight();
+    void ToggleCrouch();
+    void ToggleProne();
+    void UpdateProne();
+    void TryJump();
+    void SprintPressed();
+    void ShowNotice(const FString& Message);
+
+    UPROPERTY(VisibleAnywhere)
+    TObjectPtr<UCameraComponent> Camera;
+
+    UPROPERTY(VisibleAnywhere)
+    TObjectPtr<UStaticMeshComponent> HeldItem;
+
+    UPROPERTY(VisibleAnywhere)
+    TObjectPtr<UPointLightComponent> HeldItemLight;
+
+    UPROPERTY(VisibleAnywhere)
+    TObjectPtr<USpotLightComponent> Flashlight;
+
+    UPROPERTY(VisibleInstanceOnly, Category = "Inventory")
+    TArray<FHouseInventoryItem> Inventory;
+
+    FString Notice;
+    double NoticeUntil = 0.0;
+    int32 SelectedSlot = 0;
+    int32 DisplayedSlot = INDEX_NONE;
+    float HeldItemAlpha = 0.0f;
+    bool bSprintToggled = false;
+    bool bWantsProne = false;
+    bool bIsProne = false;
+    UPROPERTY()
+    TObjectPtr<class UGeometryCache> ScreamClip;
+    UPROPERTY(Transient)
+    TObjectPtr<UGeometryCacheComponent> CaptureVisual;
+    double CaptureBegan = 0;
+    float CaptureClipStart = 0;
+    float CaptureClipEnd = 0;
+    bool bBeingCaptured = false;
+    double ProtectedUntil = 0;
+};
+
+UCLASS()
+class ASavingChildHUD : public AHUD
+{
+    GENERATED_BODY()
+
+public:
+    void DrawHUD() override;
+};
+
+UCLASS()
+class ASavingChildPlayerController : public APlayerController
+{
+    GENERATED_BODY()
+
+public:
+    bool UsesToggleSprint() const { return bToggleSprint; }
+
+protected:
+    void BeginPlay() override;
+    void SetupInputComponent() override;
+    void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+private:
+    void TogglePauseMenu();
+    void RemovePauseMenu();
+    void FocusMenu(const TSharedPtr<SWidget>& Widget);
+    FReply OpenSettings();
+    FReply CloseSettings();
+    FReply OpenGraphics();
+    TSharedRef<SWidget> BuildGraphicsPage();
+    void LoadGraphics();
+    void ApplyGraphics();
+    void ApplyGraphicsRendererOptions();
+    TArray<FIntPoint> GraphicsResolutions;
+    TArray<int32> GraphicsValues;
+    TArray<int32> SavedGraphicsValues;
+    FReply ChangeSprintMode();
+    FText GetSprintModeLabel() const;
+    FReply ResumeFromMenu();
+    FReply QuitFromMenu();
+
+    TSharedPtr<SWidget> PauseMenu;
+    TSharedPtr<SWidgetSwitcher> MenuPages;
+    TSharedPtr<SWidget> ResumeButton;
+    TSharedPtr<SWidget> SprintModeButton;
+    bool bToggleSprint = false;
+};
+
+UCLASS()
+class ASavingChildGameMode : public AGameModeBase
+{
+    GENERATED_BODY()
+
+public:
+    ASavingChildGameMode();
+};
+
+
+
+
+
+

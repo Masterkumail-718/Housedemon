@@ -1,0 +1,31 @@
+{
+  "FileVersion": 3,
+  "EngineAssociation": "5.4",
+  "Category": "Games",
+  "Description": "Saving Child gameplay prototype. Final title: House Demon.",
+  "Modules": [
+    {
+      "Name": "SavingChild",
+      "Type": "Runtime",
+      "LoadingPhase": "Default"
+    }
+  ],
+  "Plugins": [
+    { "Name": "GeometryCache", "Enabled": true },
+    {
+      "Name": "PythonScriptPlugin",
+      "Enabled": true,
+      "TargetAllowList": [
+        "Editor"
+      ]
+    },
+    {
+      "Enabled": true,
+      "Name": "EditorScriptingUtilities",
+      "TargetAllowList": [
+        "Editor"
+      ]
+    }
+  ]
+}
+

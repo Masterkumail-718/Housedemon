@@ -1,0 +1,103 @@
+# Saving Child Knowledge Graph
+
+**Current version:** 0.11.2  
+**Engine:** Unreal Engine 5.4.4  
+**Working title:** Saving Child  
+**Release title:** House Demon
+
+## Gameplay relationships
+
+```mermaid
+flowchart TD
+    Map["PrototypeHouse"] --> Player["First-person player"]
+    Map --> World["House, doors and pickups"]
+    Map --> Demon["House Demon"]
+    Demon --> Patrol["Walk between six indoor destinations"]
+    Demon -->|Player in sight| Chase["Walk or run toward player"]
+    Chase -->|Sight lost| Investigate["Route to last seen position"]
+    Investigate -->|Arrived| Search["Look around"]
+    Investigate -->|Retries exhausted| Patrol
+    Investigate -->|Player detected| Chase
+    Chase -->|Movement stalls| Unstick["Try a short walkable recovery route"]
+    Patrol -->|No reachable route| Unstick
+    Unstick -->|Visible player| Chase
+    Unstick -->|Patrol route available| Patrol
+    Search -->|Player detected| Chase
+    Search -->|Search complete| Patrol
+    Chase -->|Close and visible| Capture["Demon close-up and blackout"]
+    Capture --> Recovery["Relocate to a distant indoor patrol point and fade back"]
+    Player --> Movement["Walk, look, jump, crouch, prone and sprint"]
+    Player --> Interact["E interact"]
+    Player --> Slots["Five numbered inventory slots"]
+    Player --> Pause["Pause menu"]
+    Interact --> World
+    Interact -->|Collect a pickup| Slots
+    Slots -->|Select 1–5| Held["Animated held-item mesh"]
+    Slots -->|Toss with Q| Drop["Physics pickup launched along camera aim"]
+    Drop -->|Contacts demon capsule| Bounce["Physical bounce"]
+    Drop -->|Collect again with E| Interact
+    Pause --> Controls["Controls and sprint mode"]
+    Controls --> Graphics["Graphics presets and individual settings"]
+    Controls -->|Hold or Toggle| Movement
+```
+
+## Project files
+
+| Area | File or asset | Role |
+| --- | --- | --- |
+| Demon | `Source/SavingChild/HouseDemon.cpp` and `Content/HouseDemon_PanelMoves/DemonWalkCycle.uasset` | Sight, walk/run pursuit, investigation, patrol, local detours and movement recovery |
+| Indoor routes | `Source/SavingChild/HouseNavigationSurface.cpp` and `Scripts/place_house_demon.py` | Supply house triangles to navigation and place reachable ground-floor destinations |
+| Demon stall diagnostics | `Source/SavingChild/HouseDemon.cpp` | `HouseDemon.DebugStalls 1` logs movement context and recovery attempts. Set `0` to turn logging off |
+| Pickup bounce | `Source/SavingChild/HouseDemon.cpp`, `Source/SavingChild/SavingChild.cpp` and `Config/DefaultEngine.ini` | Dedicated demon collider and matching drop response. Player capsule remains clear of dropped items |
+| Version | [DefaultGame.ini](Config/DefaultGame.ini) | Unreal project version and map packaging |
+| Prototype level | `Content/Maps/PrototypeHouse.umap` | Furnished test house, porch spawn, lighting, doors and item placements |
+| Level generation | [build_prototype.py](Scripts/build_prototype.py) | Imports the house and places the prototype actors, including four water bottles |
+| Gameplay | [SavingChild.h](Source/SavingChild/SavingChild.h) and [SavingChild.cpp](Source/SavingChild/SavingChild.cpp) | Movement, interaction, pickup physics, held-item display, inventory HUD, pause menu and sprint preference |
+| Input | [DefaultInput.ini](Config/DefaultInput.ini) | Movement, interaction, inventory and pause bindings |
+| Graphics | `Source/SavingChild/SavingChildGraphics.cpp` | Graphics page, quality presets, applied settings persistence and renderer controls |
+| Water bottle | `SourceAssets/WaterBottle.glb` and `Content/Pickups/WaterBottle/` | Prepared source mesh and imported Unreal assets |
+
+## Version history
+
+The original project used version 0.1.0. Versions 0.2.0 through 0.4.0 label earlier milestones retrospectively.
+
+| Version | Changes | Verification |
+| --- | --- | --- |
+| **0.11.2** | Dropped pickups bounce off a dedicated demon capsule. The release sweep and final overlap check protect close throws. Pickups still ignore Pawn and remain collectible. | UE 5.4 editor build and static collision checks passed. Bounce, tight release and re-collection playtests pending. |
+| **0.11.1** | Distinguished route arrivals, partial completions, aborts and failures. Added goal-based progress, floor checks on both detour legs and local recovery for failed patrols. Sight stays active during recovery. | UE 5.4 editor build passed. Doorway, furniture, lost-sight and patrol recovery playtests pending. |
+| **0.11.0** | Added the off-by-default `HouseDemon.DebugStalls` console variable. Logs destination, mode, path outcome, latest blocking actor and floor sample, last progress time and recovery count. | UE 5.4 editor build passed. In-game stall log and toggle check pending. |
+| **0.10.2** | Added committed two-leg obstacle detours for incomplete chase routes and alternates escape direction after a stall. | UE 5.4 editor build passed. Doorway playtest pending. |
+| **0.10.1** | Detects stalled demon movement, checks lateral and backward escape steps, and chooses a reachable patrol room before resuming pursuit. | In-game playtest pending. |
+| **0.10.0** | Q tosses the selected inventory item along the camera aim at 3.5 m/s, then gravity and collisions take over. | UE 5.4 editor build passed. In-game playtest pending. |
+| **0.9.1** | Set the chase run threshold to 10 m and standing all-angle detection to 3 m. | UE 5.4 editor build passed. In-game playtest pending. |
+| **0.9.0** | Added a saved four-level Torch Intensity option in Graphics with an extended beam at higher settings. | UE 5.4 editor build passed. Outdoor playtest pending. |
+| **0.8.2** | Lowered the chase run threshold to 20 m, inclusive. | UE 5.4 editor build passed. In-game playtest pending. |
+| **0.8.1** | Planted the Look Around stance beneath the robe in DemonPoseBlend. | All 135 search frames checked for boot motion and boot/robe intersections. In-game visual check pending. |
+| **0.8.0** | During pursuit the demon runs at 4 m/s from 50 m and walks at 1.25 m/s below that distance. DemonRunCycle carries the baked run and robe motion. | Distance boundary and asset import checked; gameplay playtest pending. |
+| **0.7.5** | Corrected Look Around shoulder, elbow and wrist alignment in the blended search pose. | Both wrists checked against the chest plane across all 135 authored frames. In-game visual check pending. |
+| **0.7.4** | HouseDemon blends the current gait into and out of Look Around over 0.38 seconds using DemonPoseBlend. Reacquisition reverses the blend. | UE 5.4 editor build passed and simultaneous walk/search weights were verified on the saved level actor. Visual playtest pending. |
+| **0.7.3** | Removed the 4.4 m limit on clear-floor pursuit and added local obstacle steering when furniture blocks the approach and navigation cannot provide a complete route. | Game-room navigation samples checked. Gameplay playtest pending. |
+| **0.7.2** | Capture hides the roaming mesh from the player, lifts and tilts the camera, and frames the scream using frames 34–55. | Source eye positions sampled; in-game framing awaits playtesting. |
+| **0.7.1** | Added a collision-checked walking approach at short range across navigation gaps. Capture playback begins on source frame 34 with additional camera clearance. | Editor navigation query reproduced a partial porch route. In-game verification pending. |
+| **0.7.0** | Added 100 m forward sight and 10 m standing proximity awareness with visibility checks. The demon investigates its last sighting and plays LookAround. The capture camera plays ZombieScream. Both clips use retargeted FBX motion in Content/HouseDemon_PanelMoves. | In-game checks remain open for posture, search interruptions and capture framing. |
+| **0.6.0** | Extended demon sight to 120 degrees and 12.5 m. Added the capture close-up, blackout and indoor relocation, Space to jump, Z to go prone, and graphics settings with bloom enabled by default. | UE 5.4 editor build passed. Map load verified the sight values, six indoor destinations and demon geometry cache. In-game checks remain open for capture framing and relocation, prone clearance, jumping and graphics changes. |
+| **0.5.0** | Added the roaming House Demon with a 90-degree sight cone, 9 m range, visibility checks and a walking chase. | UE 5.4 editor build passed. Six full navigation paths were verified and saved. In-game sight transitions, doors and cloth playback await playtesting. |
+| **0.4.1** | Added this graph, version history, and project instructions for keeping both current. | Project version and graph checked for consistency. |
+| **0.4.0** | Added fixed slots 1–5, a highlighted selection, the bottom-left held-item model, lower-and-raise switching, and Q to drop the selected object as a physics pickup. | Unreal 5.4 editor build passed. Pickup, switching and drop behavior await in-game testing. |
+| **0.3.0** | Added C to crouch, Shift to sprint, and a Controls page with a saved Hold or Toggle sprint preference. Added four water bottle pickups in the entry, living room, kitchen and upstairs. | Editor build passed. Crouch and the settings switch were checked in Unreal. All four bottle actors were confirmed in the saved map. Full sprint and pickup playtests were pending. |
+| **0.2.0** | Corrected vertical mouse look and added a pause menu with Resume and Quit Game. | Mouse direction, pause shortcuts, Resume, and Quit Game were checked in Standalone. |
+| **0.1.0** | Built the furnished first-person house prototype with porch spawn, doors, flashlight, six pickups and a five-slot inventory. | The saved map launched in Play in Editor. Porch spawn, front-door interaction and flashlight were checked. |
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,449 @@
+{
+  "origin": [
+    -96.19999694824219,
+    306.08599853515625,
+    2.0
+  ],
+  "doors": {
+    "Door_Front": {
+      "name": "Front",
+      "origin": [
+        -114.2,
+        306.086,
+        2
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 262
+    },
+    "Door_OfficeOrBath": {
+      "name": "Office or bath",
+      "origin": [
+        -211.7,
+        445.086,
+        2
+      ],
+      "angle": 93,
+      "lift": false,
+      "triangles": 170
+    },
+    "Door_ClosetHall": {
+      "name": "Closet hall",
+      "origin": [
+        -55.2,
+        450.586,
+        2
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 198
+    },
+    "Door_Pantry": {
+      "name": "Pantry",
+      "origin": [
+        22.8,
+        442.086,
+        2
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 196
+    },
+    "Door_Utility": {
+      "name": "Utility",
+      "origin": [
+        190.8,
+        307.086,
+        2
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 568
+    },
+    "Door_Laundry": {
+      "name": "Laundry",
+      "origin": [
+        117.8,
+        431.086,
+        2
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 569
+    },
+    "Door_UtilityGarage": {
+      "name": "Utility Garage",
+      "origin": [
+        211.8,
+        431.086,
+        2
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 197
+    },
+    "Door_GarageHall": {
+      "name": "Garage Hall",
+      "origin": [
+        211.8,
+        478.086,
+        2
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 200
+    },
+    "Door_Garage1Left": {
+      "name": "Garage 1 left",
+      "origin": [
+        233.8,
+        588.086,
+        1
+      ],
+      "angle": 93,
+      "lift": false,
+      "triangles": 558
+    },
+    "Door_Garage1Right": {
+      "name": "Garage 1 right",
+      "origin": [
+        305.8,
+        588.086,
+        1
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 563
+    },
+    "Door_Garage2Left": {
+      "name": "Garage 2 left",
+      "origin": [
+        333.8,
+        588.086,
+        1
+      ],
+      "angle": 93,
+      "lift": false,
+      "triangles": 558
+    },
+    "Door_Garage2Right": {
+      "name": "Garage 2 right",
+      "origin": [
+        405.8,
+        588.086,
+        1
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 563
+    },
+    "Door_GarageSide": {
+      "name": "Garage Side",
+      "origin": [
+        457.8,
+        588.086,
+        1
+      ],
+      "angle": 93,
+      "lift": false,
+      "triangles": 198
+    },
+    "Door_OutsideGarageLeft": {
+      "name": "Outside Garage Left",
+      "origin": [
+        181.8,
+        660.086,
+        1
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 200
+    },
+    "Door_OutsideGarageRight": {
+      "name": "Outside Garage Right",
+      "origin": [
+        457.8,
+        660.086,
+        1
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 199
+    },
+    "Door_Pool": {
+      "name": "Pool",
+      "origin": [
+        172.8,
+        765.086,
+        2
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 230
+    },
+    "Door_Side": {
+      "name": "Side",
+      "origin": [
+        466.8,
+        642.086,
+        2
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 236
+    },
+    "Door_UpBedSw": {
+      "name": "Up Bed SW",
+      "origin": [
+        -254.2,
+        442.086,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 198
+    },
+    "Door_UpStudyLeft": {
+      "name": "Up Study left",
+      "origin": [
+        -198.2,
+        503.086,
+        122
+      ],
+      "angle": 93,
+      "lift": false,
+      "triangles": 558
+    },
+    "Door_UpStudyRight": {
+      "name": "Up Study right",
+      "origin": [
+        -126.2,
+        503.086,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 562
+    },
+    "Door_UpBathW": {
+      "name": "Up Bath W",
+      "origin": [
+        -103.2,
+        503.086,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 199
+    },
+    "Door_UpLaundry": {
+      "name": "Up Laundry",
+      "origin": [
+        20.8,
+        503.086,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 569
+    },
+    "Door_UpBedN": {
+      "name": "Up Bed N",
+      "origin": [
+        33.8,
+        503.086,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 198
+    },
+    "Door_UpClosetN": {
+      "name": "Up Closet N",
+      "origin": [
+        25.8,
+        588.086,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 442
+    },
+    "Door_UpBathS": {
+      "name": "Up Bath S",
+      "origin": [
+        13.8,
+        411.086,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 569
+    },
+    "Door_UpSouth1": {
+      "name": "Up South 1",
+      "origin": [
+        73.8,
+        451.086,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 198
+    },
+    "Door_UpSouth2": {
+      "name": "Up South 2",
+      "origin": [
+        89.8,
+        451.086,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 199
+    },
+    "Door_UpBedSe": {
+      "name": "Up Bed SE",
+      "origin": [
+        255.8,
+        452.586,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 198
+    },
+    "Door_UpSuite": {
+      "name": "Up Suite",
+      "origin": [
+        197.8,
+        462.086,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 196
+    },
+    "Door_UpBathE": {
+      "name": "Up Bath E",
+      "origin": [
+        351.8,
+        367.586,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 196
+    },
+    "Door_UpClosetSe": {
+      "name": "Up Closet SE",
+      "origin": [
+        410.8,
+        402.586,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 568
+    },
+    "Door_UpClosetNearPorch": {
+      "name": "Up closet near porch",
+      "origin": [
+        205.8,
+        618.086,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 198
+    },
+    "Door_UpClosetRightNorth": {
+      "name": "Up closet right north",
+      "origin": [
+        425.8,
+        618.086,
+        122
+      ],
+      "angle": -93,
+      "lift": false,
+      "triangles": 199
+    },
+    "Door_DrivewayBay1": {
+      "name": "Driveway bay 1",
+      "origin": [
+        466.8,
+        381.086,
+        84
+      ],
+      "angle": -90,
+      "lift": true,
+      "triangles": 394
+    },
+    "Door_DrivewayBay2": {
+      "name": "Driveway bay 2",
+      "origin": [
+        466.8,
+        513.086,
+        84
+      ],
+      "angle": -90,
+      "lift": true,
+      "triangles": 394
+    },
+    "Door_Patio": {
+      "name": "Patio",
+      "origin": [
+        -125.779,
+        665.207,
+        2
+      ],
+      "angle": 91,
+      "lift": false,
+      "triangles": 144
+    },
+    "Door_UpClosetWFront": {
+      "name": "Up Closet W front",
+      "origin": [
+        -298.2,
+        453.086,
+        122
+      ],
+      "angle": 92,
+      "lift": false,
+      "triangles": 180
+    },
+    "Door_UpClosetWBack": {
+      "name": "Up Closet W back",
+      "origin": [
+        -298.2,
+        513.086,
+        122
+      ],
+      "angle": -92,
+      "lift": false,
+      "triangles": 180
+    },
+    "Door_UpClosetEFront": {
+      "name": "Up Closet E front",
+      "origin": [
+        -240.2,
+        453.086,
+        122
+      ],
+      "angle": 92,
+      "lift": false,
+      "triangles": 180
+    },
+    "Door_UpClosetEBack": {
+      "name": "Up Closet E back",
+      "origin": [
+        -240.2,
+        513.086,
+        122
+      ],
+      "angle": -92,
+      "lift": false,
+      "triangles": 180
+    }
+  }
+}
