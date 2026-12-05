@@ -5,6 +5,7 @@
 #include "Engine/HitResult.h"
 #include "Engine/PointLight.h"
 #include "EngineUtils.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "NavigationPath.h"
 #include "NavigationSystem.h"
 #include "SavingChild.h"
@@ -92,6 +93,8 @@ bool AHouseDemon::StartTrick(AAIController& AI, EPredatorTrick Kind, AActor* Tar
 
     ClearLocalMove();
     ClearDoorWait();
+    const bool bWasChasing = bChasing;
+    if (bWasChasing) GetCharacterMovement()->bCanWalkOffLedges = bWalkedOffLedgesBeforeChase;
     bChasing = false;
     bInvestigating = false;
     SearchEnds = 0.;
@@ -109,6 +112,7 @@ bool AHouseDemon::StartTrick(AAIController& AI, EPredatorTrick Kind, AActor* Tar
     static const TCHAR* Names[] = {TEXT("none"), TEXT("door open"), TEXT("door close"),
         TEXT("move marked pickup"), TEXT("toggle room light"), TEXT("feint"), TEXT("cut ahead")};
     LogBehavior(Names[static_cast<uint8>(Kind)]);
+    if (bWasChasing || bChaseVisible) LogChaseEvent(Names[static_cast<uint8>(Kind)]);
     if (FMath::FRand() < GetIntensityTier().CueProbability)
     {
         const FName Cue = Kind == EPredatorTrick::ToggleLight ? FName(TEXT("Flicker")) :
@@ -135,6 +139,7 @@ void AHouseDemon::CancelTrick(AAIController& AI)
 bool AHouseDemon::UpdateTricks(AAIController& AI, const APawn* Player, bool bVisible, bool bProtected, double Now)
 {
     if (bProtected) TrickSafeAfter = Now + 1.5;
+    if ((bVisible || bChasing) && !GetIntensityTier().bAllowDuringChase) return false;
     const bool bCaptureNear = bVisible && Player &&
         FVector::DistSquared2D(GetActorLocation(), Player->GetActorLocation()) <= FMath::Square(98.f) &&
         FMath::Abs(GetActorLocation().Z - Player->GetActorLocation().Z) <= 115.f;

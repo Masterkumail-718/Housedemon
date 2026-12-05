@@ -16,11 +16,7 @@
 #include "UObject/ConstructorHelpers.h"
 #include "HAL/IConsoleManager.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
-
-namespace
-{
-constexpr float ChaseRetryDelay = .05f;
-}
+#include "Misc/ScopeExit.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogHouseDemon, Log, All);
 
@@ -70,6 +66,9 @@ AHouseDemon::AHouseDemon()
 void AHouseDemon::BeginPlay()
 {
     Super::BeginPlay();
+    // The movement capsule must slide through loose physics props. Its
+    // separate impact capsule still bounces the props away.
+    GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
     PickupCollision->SetCapsuleSize(GetCapsuleComponent()->GetUnscaledCapsuleRadius(),
         GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight());
     auto* BounceMaterial = NewObject<UPhysicalMaterial>(this);
@@ -105,34 +104,14 @@ AHouseDemon::EMoveOutcome AHouseDemon::RequestRoute(AAIController& AI, const FVe
     Request.SetAllowPartialPath(bAllowPartial);
     FNavPathSharedPtr Path;
     FPathFollowingRequestResult Result;
-    if (bChasing && RouteOutcome == EMoveOutcome::Moving)
+    if (bChasing && RouteOutcome == EMoveOutcome::Moving && AI.GetMoveStatus() != EPathFollowingStatus::Idle)
     {
-        // A failed replacement must not cancel a route that is still moving.
-        if (bProjectGoal)
-        {
-            auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
-            const auto& Agent = GetCharacterMovement()->GetNavAgentPropertiesRef();
-            FNavLocation Projected;
-            if (!Nav || !Nav->ProjectPointToNavigation(Goal, Projected, INVALID_NAVEXTENT, &Agent))
-                return RouteOutcome;
-            Request.UpdateGoalLocation(Projected.Location);
-        }
-        FPathFindingQuery Query;
-        if (!AI.BuildPathfindingQuery(Request, Query)) return RouteOutcome;
-        AI.FindPathForMoveRequest(Request, Query, Path);
-        if (!Path.IsValid() || (Path->IsPartial() && !AI.GetPathFollowingComponent()->HasPartialPath()))
-            return RouteOutcome;
-        const FAIRequestID NewID = AI.RequestMove(Request, Path);
-        if (!NewID.IsValid()) return RouteOutcome;
-        Result.MoveId = NewID;
-        Result.Code = EPathFollowingRequestResult::RequestSuccessful;
+        LogChaseEvent(TEXT("blocked route re-request during pursuit"));
+        return RouteOutcome;
     }
-    else
-    {
-        // MoveTo can finish synchronously. Handle that result below.
-        RouteID = FAIRequestID::InvalidRequest;
-        Result = AI.MoveTo(Request, &Path);
-    }
+    // MoveTo can finish synchronously. Handle that result below.
+    RouteID = FAIRequestID::InvalidRequest;
+    Result = AI.MoveTo(Request, &Path);
     RouteGoal = Goal;
     switch (Result.Code)
     {
@@ -167,7 +146,6 @@ void AHouseDemon::OnRouteFinished(FAIRequestID RequestID, const FPathFollowingRe
             !Result.HasFlag(FPathFollowingResultFlags::InvalidPath) ? EMoveOutcome::Aborted : EMoveOutcome::Failed;
     RouteResult = Result.ToString();
     if (RouteOutcome == EMoveOutcome::Partial) RouteResult += TEXT(" (partial path)");
-    if (RouteOutcome != EMoveOutcome::Aborted) QueueChaseRetry();
 }
 
 void AHouseDemon::RecordFloorSample(const FVector& Point, const FHitResult& Hit, bool bWalkable)
@@ -238,13 +216,16 @@ void AHouseDemon::Tick(float DeltaSeconds)
                     RouteResult = TEXT("Local arrival");
                 }
                 LocalTarget.Reset();
-                QueueChaseRetry();
             }
         }
         else
         {
             AddMovementInput(Offset.GetSafeNormal2D(), 1.f);
         }
+    }
+    else
+    {
+        TickChaseSteering();
     }
     UpdateSearchBlend(DeltaSeconds);
     UpdateBodyMovement(DeltaSeconds);
@@ -335,19 +316,20 @@ bool AHouseDemon::SeesPlayer(const APawn& Player, AHouseDoor*& OccludingDoor) co
     return false;
 }
 
-AHouseDoor* AHouseDemon::FindBlockingDoor(const FVector& RouteTarget, const APawn* Player, FHitResult& Hit) const
+AHouseDoor* AHouseDemon::FindBlockingDoor(const FVector& RouteTarget, const APawn* Player, FHitResult& Hit,
+    double MaxDistance) const
 {
     const auto* Capsule = GetCapsuleComponent();
     const FVector Center = GetActorLocation() + FVector(0, 0, 2);
-    const FVector Segment = (RouteTarget - GetActorLocation()).GetClampedToMaxSize(240.);
+    const FVector Segment = (RouteTarget - GetActorLocation()).GetClampedToMaxSize(MaxDistance);
     if (Segment.IsNearlyZero()) return nullptr;
 
     FCollisionQueryParams Query(SCENE_QUERY_STAT(DemonDoor), false, this);
     if (Player) Query.AddIgnoredActor(Player);
     const FCollisionShape Shape = FCollisionShape::MakeCapsule(
         Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight() - 1.f);
-    if (!GetWorld()->SweepSingleByProfile(Hit, Center, Center + Segment, FQuat::Identity,
-        Capsule->GetCollisionProfileName(), Shape, Query))
+    if (!GetWorld()->SweepSingleByChannel(Hit, Center, Center + Segment, FQuat::Identity,
+        Capsule->GetCollisionObjectType(), Shape, Query, FCollisionResponseParams(Capsule->GetCollisionResponseToChannels())))
         return nullptr;
     auto* Door = Cast<AHouseDoor>(Hit.GetActor());
     return Door && (!Door->IsFullyOpen() || !Door->IsOpenRequested()) ? Door : nullptr;
@@ -432,7 +414,7 @@ bool AHouseDemon::TryOpenDoorway(AAIController& AI, AHouseDoor& Door, const FVec
     return true;
 }
 
-bool AHouseDemon::UpdateDoorTraversal(AAIController& AI, const APawn* Player, double Now)
+bool AHouseDemon::UpdateDoorTraversal(AAIController& AI, const APawn* Player, double Now, const FHitResult* ChaseDoorHit)
 {
     const auto* Capsule = GetCapsuleComponent();
     const FVector Here = GetActorLocation();
@@ -460,7 +442,7 @@ bool AHouseDemon::UpdateDoorTraversal(AAIController& AI, const APawn* Player, do
 
     if (auto* Door = WaitingDoor.Get())
     {
-        const bool bPlayerChangedSides = bChasing && FVector::DistSquared2D(LastSeen, DoorChaseGoal) > FMath::Square(100.f) &&
+        const bool bPlayerChangedSides = bChasing && bChaseVisible && FVector::DistSquared2D(LastSeen, DoorChaseGoal) > FMath::Square(100.f) &&
             FVector::DotProduct(LastSeen - DoorContact, DoorApproach) < -Radius;
         const bool bOpened = Door->IsOpenRequested() && Door->IsFullyOpen();
         if (bOpened || bPlayerChangedSides || Now >= DoorWaitExpires)
@@ -532,7 +514,21 @@ bool AHouseDemon::UpdateDoorTraversal(AAIController& AI, const APawn* Player, do
         RouteTarget = GetInvestigationGoal() + FVector(0, 0, HalfHeight);
 
     FHitResult Hit;
-    AHouseDoor* Door = RouteTarget.IsSet() ? FindBlockingDoor(RouteTarget.GetValue(), Player, Hit) : nullptr;
+    AHouseDoor* Door = nullptr;
+    if (bChasing)
+    {
+        if (ChaseMode == EChaseMode::Route && RouteOutcome == EMoveOutcome::Moving && RouteTarget.IsSet())
+            Door = FindBlockingDoor(RouteTarget.GetValue(), Player, Hit, 100.);
+        else if (ChaseDoorHit)
+        {
+            Hit = *ChaseDoorHit;
+            Door = Cast<AHouseDoor>(Hit.GetActor());
+        }
+    }
+    else if (RouteTarget.IsSet())
+    {
+        Door = FindBlockingDoor(RouteTarget.GetValue(), Player, Hit);
+    }
     if (!Door && bInvestigating && SightDoor.IsValid())
     {
         // Only the first obstruction is eligible, and only if it is the door
@@ -545,7 +541,7 @@ bool AHouseDemon::UpdateDoorTraversal(AAIController& AI, const APawn* Player, do
             RouteTarget = Panel;
         }
     }
-    if (RouteTarget.IsSet())
+    if (!bChasing && RouteTarget.IsSet())
     {
         TArray<FOverlapResult> Nearby;
         GetWorld()->OverlapMultiByObjectType(Nearby, Here, FQuat::Identity,
@@ -569,7 +565,7 @@ bool AHouseDemon::UpdateDoorTraversal(AAIController& AI, const APawn* Player, do
                 return true;
         }
     }
-    if (!Door || (DeferredDoor.Get() == Door && Now < DoorRetryAfter)) return false;
+    if (!Door || !RouteTarget.IsSet() || (DeferredDoor.Get() == Door && Now < DoorRetryAfter)) return false;
 
     if (!bChasing && !bInvestigating && RouteOutcome == EMoveOutcome::Moving)
         PausedPatrolGoal = RouteGoal;
@@ -599,17 +595,27 @@ void AHouseDemon::UpdateDestination()
     auto* AI = Cast<AAIController>(GetController());
     if (!AI) return;
 
+    const double Now = GetWorld()->GetTimeSeconds();
+    ChaseDecisionReason = TEXT("holding course");
+    ChaseFeelerSummary.Reset();
+    ON_SCOPE_EXIT { LogChaseDecision(Now); };
+
     APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
     auto* Character = Cast<ASavingChildCharacter>(Player);
-    if (Character && Character->IsBeingCaptured()) return;
+    bChaseVisible = false;
+    if (Character && Character->IsBeingCaptured())
+    {
+        ChaseDecisionReason = TEXT("capture in progress");
+        return;
+    }
 
-    const double Now = GetWorld()->GetTimeSeconds();
     AHouseDoor* OccludingDoor = nullptr;
-    const bool bDetected = Player && (!Character || !Character->IsCaptureProtected()) && SeesPlayer(*Player, OccludingDoor);
-    // The director receives a proximity bucket. Only sight updates the AI's exact target.
-    const bool bNearby = Player && GetSquaredDistanceTo(Player) <= FMath::Square(MenaceRadius);
     const bool bProtected = Character && Character->IsCaptureProtected();
-    if (bDetected)
+    bChaseVisible = Player && !bProtected && SeesPlayer(*Player, OccludingDoor);
+    // The director can build pressure from a proximity bucket. Only sight
+    // or standing proximity supplies a precise location to pursuit.
+    const bool bNearby = Player && GetSquaredDistanceTo(Player) <= FMath::Square(MenaceRadius);
+    if (bChaseVisible)
     {
         LastSeen = Player->GetNavAgentLocation();
         bHasSighting = true;
@@ -618,73 +624,96 @@ void AHouseDemon::UpdateDestination()
         EvidenceGoal.Reset();
         EvidencePoints.Reset();
     }
-    if ((BreatherTravelEnds > 0. || BreatherEnds > 0.) &&
-        UpdateMenace(*AI, bDetected, bNearby, bProtected, Now))
+
+    if (bChaseVisible || bChasing)
     {
-        UpdateBell(false, Now);
-        return;
-    }
-    if (UpdateTricks(*AI, Player, bDetected, bProtected, Now))
-    {
-        UpdateBell(false, Now);
-        return;
-    }
-    if (bDetected)
-    {
+        const bool bTricksAllowed = GetIntensityTier().bAllowDuringChase;
+        if (Trick != EPredatorTrick::None && !bTricksAllowed)
+        {
+            CancelTrick(*AI);
+            LogChaseEvent(TEXT("cancelled pre-existing trick on pursuit"));
+        }
+        else if (Trick != EPredatorTrick::None && UpdateTricks(*AI, Player, bChaseVisible, bProtected, Now))
+        {
+            ChaseDecisionReason = TEXT("opt-in trick active");
+            return;
+        }
+        if (!bAllowMenaceDuringChase && (BreatherTravelEnds > 0. || BreatherEnds > 0.))
+        {
+            BreatherTravelEnds = BreatherEnds = 0.;
+            LogChaseEvent(TEXT("cancelled pre-existing breather on pursuit"));
+        }
+        else if ((BreatherTravelEnds > 0. || BreatherEnds > 0.) && bAllowMenaceDuringChase &&
+            UpdateMenace(*AI, bChaseVisible, bNearby, bProtected, Now))
+        {
+            ChaseDecisionReason = TEXT("opt-in breather active");
+            return;
+        }
         if (!bChasing)
         {
-            if (PausedPatrolGoal.IsSet()) ClearDoorWait();
-            ResetProgress();
-            NextRouteAttempt = Now;
+            BeginChase(*AI, Now);
+            ChaseDecisionReason = TEXT("player sensed");
         }
-        bChasing = true;
-        bInvestigating = false;
-        SightDoor.Reset();
-        SearchEnds = 0;
-        if (Character && TryCapture(*Character))
+
+        if (bChaseVisible && Character && TryCapture(*Character))
         {
-            ClearDoorWait();
-            ClearLocalMove();
+            EndChase(*AI);
             SearchWeight = 0.f;
             SearchPose->SetVisibility(false);
             WalkingDemon->SetVisibility(true);
             AI->StopMovement();
-            bChasing = false;
             UpdateBell(false, Now);
-            ResetProgress();
+            ChaseDecisionReason = TEXT("capture");
+            LogChaseEvent(TEXT("capture"));
             return;
         }
-    }
-    else if (bChasing)
-    {
-        SightDoor = OccludingDoor;
-        bChasing = false;
-        bInvestigating = true;
-        PlanLostSightSearch();
-        InvestigationRetries = 0;
-        // Finish a safe local leg or keep a route already leading to the
-        // last sighting. Brief occlusion at a jamb should not reset movement.
-        if (RouteOutcome != EMoveOutcome::Moving ||
-            FVector::DistSquared(RouteGoal, LastSeen) > FMath::Square(25.f))
+
+        // These settings are explicit opt-ins. The default chase path never
+        // gives the director, tricks, hearing, search or patrol control.
+        if (UpdateMenace(*AI, bChaseVisible, bNearby, bProtected, Now))
         {
-            AbortRouteKeepingVelocity(*AI);
-            RouteOutcome = EMoveOutcome::None;
+            ChaseDecisionReason = TEXT("opt-in breather interrupted pursuit");
+            LogChaseEvent(ChaseDecisionReason);
+            UpdateBell(false, Now);
+            return;
         }
+        if (bTricksAllowed && UpdateTricks(*AI, Player, bChaseVisible, bProtected, Now))
+        {
+            ChaseDecisionReason = TEXT("opt-in trick interrupted pursuit");
+            UpdateBell(false, Now);
+            return;
+        }
+
+        constexpr float RunStartDistanceCm = 1000.f;
+        const FVector Target = bChaseVisible ? Player->GetActorLocation() :
+            LastSeen + FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+        SetRunning(FVector::DistSquared(GetActorLocation(), Target) >= FMath::Square(RunStartDistanceCm));
+        UpdateBell(true, Now);
+        LogBehavior(bChaseVisible ? TEXT("chase") : TEXT("chase last seen"));
+        if (UpdateChase(*AI, Player, Now)) return;
+
+        EndChase(*AI);
+        PlanLostSightSearch();
+        bInvestigating = true;
+        InvestigationRetries = 0;
+        RouteOutcome = EMoveOutcome::Arrived;
         NextRouteAttempt = Now;
-        ResetProgress();
+        UpdateInvestigation(*AI, Now);
+        return;
     }
 
-    if (UpdateMenace(*AI, bDetected, bNearby, bProtected, Now)) return;
-    if (!bDetected) ConsiderLanding(*AI, Now, bProtected);
-    UpdateBell(bChasing || bInvestigating, Now);
-    LogBehavior(bChasing ? TEXT("chase") : bInvestigating ? TEXT("investigate") :
-        SearchEnds > Now ? TEXT("look around") : TEXT("patrol"));
-    constexpr float RunStartDistanceCm = 1000.f;
-    SetRunning(bDetected && FVector::DistSquared(GetActorLocation(), Player->GetActorLocation()) >= FMath::Square(RunStartDistanceCm));
+    if (UpdateMenace(*AI, false, bNearby, bProtected, Now)) return;
+    if (UpdateTricks(*AI, Player, false, bProtected, Now))
+    {
+        UpdateBell(false, Now);
+        return;
+    }
+    ConsiderLanding(*AI, Now, bProtected);
+    UpdateBell(bInvestigating, Now);
+    LogBehavior(bInvestigating ? TEXT("investigate") : SearchEnds > Now ? TEXT("look around") : TEXT("patrol"));
+    SetRunning(false);
     if (UpdateDoorTraversal(*AI, Player, Now)) return;
 
-    // Finish a short, collision-checked escape step before requesting another route.
-    // Sight, capture and switching objectives still run every decision tick.
     if (IsRecovering())
     {
         if (LocalTarget.IsSet() && Now < LocalMoveExpires &&
@@ -694,11 +723,6 @@ void AHouseDemon::UpdateDestination()
         ResetProgress();
     }
 
-    if (bChasing)
-    {
-        UpdateChase(*AI, *Player, Now);
-        return;
-    }
     if (bInvestigating)
     {
         UpdateInvestigation(*AI, Now);
@@ -790,31 +814,6 @@ void AHouseDemon::AbortRouteKeepingVelocity(AAIController& AI)
             FAIRequestID::CurrentRequest, EPathFollowingVelocityMode::Keep);
 }
 
-void AHouseDemon::QueueChaseRetry()
-{
-    auto& Timers = GetWorldTimerManager();
-    if (bChasing && !bInChaseRetry && !Timers.IsTimerActive(ChaseRetryTimer))
-        Timers.SetTimer(ChaseRetryTimer, this, &AHouseDemon::RetryChaseRoute, ChaseRetryDelay, false);
-}
-
-void AHouseDemon::RetryChaseRoute()
-{
-    if (!bChasing || WaitingDoor.IsValid() || LocalTarget.IsSet() || RouteOutcome == EMoveOutcome::Moving) return;
-    auto* AI = Cast<AAIController>(GetController());
-    const auto* Player = UGameplayStatics::GetPlayerPawn(this, 0);
-    if (!AI || !Player) return;
-    const auto* Character = Cast<ASavingChildCharacter>(Player);
-    if (Character && Character->IsCaptureProtected()) return;
-
-    // Retry movement toward the cached sighting only. Sight and capture still
-    // run on the regular decision tick, and a retry cannot queue another retry.
-    TGuardValue<bool> RetryGuard(bInChaseRetry, true);
-    NextRouteAttempt = GetWorld()->GetTimeSeconds();
-    if (IsRecovering()) ClearLocalMove();
-    if (LocalMode == ELocalMove::DoorCrossing && UpdateDoorTraversal(*AI, Player, NextRouteAttempt)) return;
-    UpdateChase(*AI, *Player, NextRouteAttempt);
-}
-
 void AHouseDemon::ClearLocalMove()
 {
     if (LocalMode == ELocalMove::DoorCrossing)
@@ -827,101 +826,6 @@ void AHouseDemon::ClearLocalMove()
     LocalTarget.Reset();
     LocalMode = ELocalMove::None;
     LocalMoveExpires = 0.;
-}
-
-bool AHouseDemon::TryDetour(AAIController& AI, const FVector& ApproachGoal, const AActor* IgnoredActor)
-{
-    const FVector Here = GetActorLocation();
-    const FVector Forward = (ApproachGoal - Here).GetSafeNormal2D();
-    if (Forward.IsNearlyZero()) return false;
-    const FVector Side = FVector::CrossProduct(FVector::UpVector, Forward);
-    for (float Width : {40.f, 75.f, 115.f})
-    {
-        for (float Sign : {SteeringSide, -SteeringSide})
-        {
-            const FVector Bypass = Here + Forward * 30.f + Side * (Width * Sign);
-            FVector CheckedEnd = Bypass;
-            if (HasWalkableRoute(Here, Bypass, IgnoredActor, &CheckedEnd) &&
-                HasWalkableRoute(CheckedEnd, ApproachGoal, IgnoredActor))
-            {
-                SetLocalMove(AI, CheckedEnd, ELocalMove::Detour, GetWorld()->GetTimeSeconds() + 2.);
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-void AHouseDemon::UpdateChase(AAIController& AI, const APawn& Player, double Now)
-{
-    const FVector Goal = LastSeen;
-    const bool bMoving = LocalTarget.IsSet() || RouteOutcome == EMoveOutcome::Moving;
-    if (bMoving && HasStalled(AI, Goal))
-    {
-        BeginRecovery(AI, TEXT("no progress"), TEXT("Chase"), Goal, &Player);
-        return;
-    }
-
-    const FVector Here = GetActorLocation();
-    const FVector Offset = Goal + FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight()) - Here;
-    const FVector ApproachGoal = Here + Offset.GetSafeNormal2D() * FMath::Min(Offset.Size2D(), 320.);
-    if (LocalMode == ELocalMove::Detour && LocalTarget.IsSet() && Now < LocalMoveExpires &&
-        HasWalkableRoute(Here, LocalTarget.GetValue(), &Player))
-        return;
-    const bool bSameFloor = FMath::Abs(Offset.Z) < 110.f;
-    const bool bCouldSteer = bSameFloor && Offset.Size2D() > 12.f;
-    const bool bRetryRoute = Now >= NextRouteAttempt &&
-        (RouteOutcome != EMoveOutcome::Moving || FVector::DistSquared(Goal, RouteGoal) > FMath::Square(25.f));
-    if (bCouldSteer && Offset.Size2D() <= 320.f)
-    {
-        FVector CheckedEnd;
-        if (HasWalkableRoute(Here, ApproachGoal, &Player, &CheckedEnd))
-        {
-            SetLocalMove(AI, CheckedEnd, ELocalMove::Approach);
-            return;
-        }
-    }
-
-    if (LocalMode == ELocalMove::Approach && LocalTarget.IsSet() &&
-        FVector::DotProduct(LocalTarget.GetValue() - Here, Offset) > 0. &&
-        HasWalkableRoute(Here, LocalTarget.GetValue(), &Player))
-        return;
-
-    ClearLocalMove();
-    if (bRetryRoute)
-    {
-        NextRouteAttempt = Now + .45;
-        RequestRoute(AI, Goal, 5.f, true, true, true);
-    }
-    if (RouteOutcome == EMoveOutcome::Moving && !AI.GetPathFollowingComponent()->HasPartialPath()) return;
-    if (bCouldSteer && Offset.Size2D() > 320.f)
-    {
-        FVector CheckedEnd;
-        if (HasWalkableRoute(Here, ApproachGoal, &Player, &CheckedEnd))
-        {
-            SetLocalMove(AI, CheckedEnd, ELocalMove::Approach);
-            return;
-        }
-    }
-    if (bCouldSteer && TryDetour(AI, ApproachGoal, &Player)) return;
-    if (bCouldSteer && RouteOutcome != EMoveOutcome::Moving)
-    {
-        // A wall farther ahead can reject the long probe even when the next
-        // stride through the entrance is safe. Keep advancing while replanning.
-        const double ProbeDistance = GetCapsuleComponent()->GetScaledCapsuleRadius() +
-            GetCharacterMovement()->MaxWalkSpeed * .15;
-        const FVector ShortGoal = Here + Offset.GetSafeNormal2D() * FMath::Min(ProbeDistance, Offset.Size2D());
-        FVector CheckedEnd;
-        if (HasWalkableRoute(Here, ShortGoal, &Player, &CheckedEnd))
-        {
-            SetLocalMove(AI, CheckedEnd, ELocalMove::Approach);
-            return;
-        }
-    }
-    if (bRetryRoute && RouteOutcome != EMoveOutcome::Moving)
-        BeginRecovery(AI, TEXT("route unavailable"), TEXT("Chase"), Goal, &Player);
-    else if (RouteOutcome != EMoveOutcome::Moving)
-        QueueChaseRetry();
 }
 
 void AHouseDemon::UpdateInvestigation(AAIController& AI, double Now)
@@ -1069,64 +973,28 @@ bool AHouseDemon::HasStalled(const AAIController& AI, const FVector& Goal)
     return Now - LastProgressTime >= 1.6;
 }
 
-void AHouseDemon::BeginRecovery(AAIController& AI, const TCHAR* Reason, const TCHAR* Mode, const FVector& Goal,
-    const APawn* PursuedPlayer)
+void AHouseDemon::BeginRecovery(AAIController& AI, const TCHAR* Reason, const TCHAR* Mode, const FVector& Goal)
 {
+    if (bChasing)
+    {
+        LogChaseEvent(TEXT("blocked legacy recovery step during pursuit"));
+        return;
+    }
     const double Now = GetWorld()->GetTimeSeconds();
     LogStall(Reason, Mode, Goal);
-    if (!PursuedPlayer) AI.StopMovement();
+    AI.StopMovement();
     ClearLocalMove();
     ResetProgress();
     SteeringSide *= -1.f;
     if (bInvestigating && InvestigationRetries == 0) ++InvestigationRetries;
-    NextRouteAttempt = Now + (PursuedPlayer ? ChaseRetryDelay : .65);
+    NextRouteAttempt = Now + .65;
 
     const FVector Here = GetActorLocation();
     constexpr double StepDistance = 70.;
-    if (PursuedPlayer)
-    {
-        // Chase callers supply a goal updated by sight on this decision tick.
-        const FVector Forward = (Goal - Here).GetSafeNormal2D();
-        const double StartDistance = FVector::Dist2D(Here, Goal);
-        TOptional<FVector> BestStep;
-        double BestAdvance = 0.;
-        bool bBestOpensApproach = false;
-        if (!Forward.IsNearlyZero())
-        {
-            for (float Angle : {0.f, 65.f, -65.f, 110.f, -110.f, 180.f})
-            {
-                const FVector Direction = Forward.RotateAngleAxis(Angle * SteeringSide, FVector::UpVector);
-                const FVector Target = Here + Direction * FMath::Min(StepDistance, StartDistance);
-                FVector CheckedEnd;
-                if (!HasWalkableRoute(Here, Target, nullptr, &CheckedEnd)) continue;
-
-                const double EndDistance = FVector::Dist2D(CheckedEnd, Goal);
-                const FVector NextStep = CheckedEnd + (Goal - CheckedEnd).GetSafeNormal2D() *
-                    FMath::Min(StepDistance, EndDistance);
-                const bool bOpensApproach = FVector::Dist2D(NextStep, Goal) < StartDistance &&
-                    HasWalkableRoute(CheckedEnd, NextStep, PursuedPlayer);
-                const double Advance = StartDistance - EndDistance;
-                if ((bOpensApproach && !bBestOpensApproach) ||
-                    (bOpensApproach == bBestOpensApproach && Advance > BestAdvance))
-                {
-                    BestStep = CheckedEnd;
-                    BestAdvance = Advance;
-                    bBestOpensApproach = bOpensApproach;
-                }
-            }
-        }
-        if (BestStep.IsSet())
-        {
-            SetLocalMove(AI, BestStep.GetValue(), ELocalMove::Recovery, Now + 1.);
-            return;
-        }
-    }
-
     const auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
     const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
     const FVector Feet = Here - FVector(0, 0, HalfHeight);
-    // Outside visible pursuit or when there is no safe advance, look for
-    // a step onto navigation, then try collision-only escape steps.
+    // Patrol and investigation can recover onto nearby navigation.
     for (const bool bRequireNav : {true, false})
     {
         for (float Angle : {65.f, -65.f, 110.f, -110.f, 180.f, 0.f})
@@ -1146,11 +1014,6 @@ void AHouseDemon::BeginRecovery(AAIController& AI, const TCHAR* Reason, const TC
             SetLocalMove(AI, CheckedEnd, ELocalMove::Recovery, Now + 1.);
             return;
         }
-    }
-    if (PursuedPlayer)
-    {
-        AbortRouteKeepingVelocity(AI);
-        QueueChaseRetry();
     }
 }
 

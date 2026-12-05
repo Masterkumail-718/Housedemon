@@ -66,7 +66,7 @@ void AHouseDemon::LogBehavior(const TCHAR* Decision) const
 
 void AHouseDemon::HearLanding(const UWorld* World, const FVector& Location, double Time)
 {
-    if (World != GetWorld() ||
+    if (bChasing || World != GetWorld() ||
         FVector::DistSquared(GetActorLocation(), Location) > FMath::Square(LandingHearingRadius))
         return;
     HeardLanding = Location;
@@ -132,7 +132,7 @@ void AHouseDemon::PlanLostSightSearch()
 
 void AHouseDemon::ConsiderLanding(AAIController& AI, double Now, bool bProtected)
 {
-    if (!HeardLanding.IsSet() || WaitingDoor.IsValid() || LocalMode == ELocalMove::DoorCrossing) return;
+    if (bChasing || !HeardLanding.IsSet() || WaitingDoor.IsValid() || LocalMode == ELocalMove::DoorCrossing) return;
     const FVector Landing = HeardLanding.GetValue();
     HeardLanding.Reset();
     if (bProtected || Now - HeardLandingTime > 3.) return;
@@ -176,6 +176,12 @@ bool AHouseDemon::UpdateMenace(AAIController& AI, bool bVisible, bool bNearby, b
 {
     const float Seconds = MenaceSampleTime > 0. ? float(FMath::Clamp(Now - MenaceSampleTime, 0., .3)) : 0.f;
     MenaceSampleTime = Now;
+    const float Rate = bNearby && !bProtected ? bVisible ? MenaceVisibleRate : MenaceNearbyRate : -MenaceDecayRate;
+    if (!bAllowMenaceDuringChase && (bChasing || bVisible))
+    {
+        Menace = FMath::Clamp(Menace + Rate * Seconds, 0.f, 1.f);
+        return false;
+    }
     if (BreatherTravelEnds > 0.)
     {
         if (Now < BreatherTravelEnds &&
@@ -222,7 +228,6 @@ bool AHouseDemon::UpdateMenace(AAIController& AI, bool bVisible, bool bNearby, b
         return false;
     }
 
-    const float Rate = bNearby && !bProtected ? bVisible ? MenaceVisibleRate : MenaceNearbyRate : -MenaceDecayRate;
     Menace = FMath::Clamp(Menace + Rate * Seconds, 0.f, 1.f);
     if (Menace < 1.f || !bNearby || bProtected || Now < NextBreatherAttempt || WaitingDoor.IsValid() ||
         LocalMode == ELocalMove::DoorCrossing)
@@ -252,6 +257,8 @@ bool AHouseDemon::UpdateMenace(AAIController& AI, bool bVisible, bool bNearby, b
             bChasing = bWasChasing;
             continue;
         }
+        if (bWasChasing) GetCharacterMovement()->bCanWalkOffLedges = bWalkedOffLedgesBeforeChase;
+        if (bWasChasing || bVisible) LogChaseEvent(TEXT("breather started with chase opt-in"));
         ClearLocalMove();
         ClearDoorWait();
         bInvestigating = false;

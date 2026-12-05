@@ -43,6 +43,9 @@ struct FHouseDemonIntensityTier
 
     UPROPERTY(EditAnywhere, Category="Intensity")
     bool bFakeChase = false;
+
+    UPROPERTY(EditAnywhere, Category="Intensity")
+    bool bAllowDuringChase = false;
 };
 
 UCLASS()
@@ -123,6 +126,9 @@ private:
     UPROPERTY(EditAnywhere, Category="Demon|Intensity", meta=(ClampMin="0", Units="s"))
     float MenaceBreatherDuration = 4.f;
 
+    UPROPERTY(EditAnywhere, Category="Demon|Intensity")
+    bool bAllowMenaceDuringChase = false;
+
     const FHouseDemonIntensityTier& GetIntensityTier() const;
     void InitializeIntensity();
     float GetTierDoorDelay() const;
@@ -192,8 +198,9 @@ private:
     UPROPERTY(EditAnywhere, Category="Demon|Doors", meta=(ClampMin="0", Units="s"))
     float DoorOpenDelay = .25f;
 
-    AHouseDoor* FindBlockingDoor(const FVector& RouteTarget, const APawn* Player, FHitResult& Hit) const;
-    bool UpdateDoorTraversal(AAIController& AI, const APawn* Player, double Now);
+    AHouseDoor* FindBlockingDoor(const FVector& RouteTarget, const APawn* Player, FHitResult& Hit,
+        double MaxDistance = 240.) const;
+    bool UpdateDoorTraversal(AAIController& AI, const APawn* Player, double Now, const FHitResult* ChaseDoorHit = nullptr);
     bool TryOpenDoorway(AAIController& AI, AHouseDoor& Door, const FVector& Goal, double Now,
         const TOptional<FVector>& PatrolGoal, bool bJustOpened = false);
     void ClearDoorWait();
@@ -227,23 +234,26 @@ private:
     UPROPERTY()
     TObjectPtr<class UGeometryCache> RunClip;
     void SetRunning(bool bRun);
-    enum class ELocalMove : uint8 { None, Approach, Detour, Investigate, Recovery, DoorRetreat, DoorCrossing };
+    enum class ELocalMove : uint8 { None, Investigate, Recovery, DoorRetreat, DoorCrossing };
     bool HasWalkableRoute(const FVector& Start, const FVector& End,
         const AActor* IgnoredActor = nullptr, FVector* CheckedEnd = nullptr);
-    bool TryDetour(AAIController& AI, const FVector& ApproachGoal, const AActor* IgnoredActor);
     void SetLocalMove(AAIController& AI, const FVector& Target, ELocalMove Mode, double Expires = 0.);
     void ClearLocalMove();
     bool IsRecovering() const { return LocalMode == ELocalMove::Recovery; }
     void AbortRouteKeepingVelocity(AAIController& AI);
-    void QueueChaseRetry();
-    void RetryChaseRoute();
-    void UpdateChase(AAIController& AI, const APawn& Player, double Now);
+    void BeginChase(AAIController& AI, double Now);
+    void EndChase(AAIController& AI);
+    bool UpdateChase(AAIController& AI, const APawn* Player, double Now);
+    void TickChaseSteering();
+    void ResetChaseProgress(double Now);
+    bool HasChaseStalled(const FVector& Forward, double Now);
+    void LogChaseDecision(double Now) const;
+    void LogChaseEvent(const TCHAR* Reason) const;
     void UpdateInvestigation(AAIController& AI, double Now);
     void UpdatePatrol(AAIController& AI, double Now);
     void ResetProgress();
     bool HasStalled(const AAIController& AI, const FVector& Goal);
-    void BeginRecovery(AAIController& AI, const TCHAR* Reason, const TCHAR* Mode, const FVector& Goal,
-        const APawn* PursuedPlayer = nullptr);
+    void BeginRecovery(AAIController& AI, const TCHAR* Reason, const TCHAR* Mode, const FVector& Goal);
 
     TOptional<FVector> LocalTarget;
     FVector LocalDirection = FVector::ZeroVector;
@@ -255,14 +265,40 @@ private:
     double BestLocalRemaining = TNumericLimits<double>::Max();
     double LastProgressTime = 0.;
     double NextRouteAttempt = 0.;
-    FTimerHandle ChaseRetryTimer;
-    bool bInChaseRetry = false;
     int32 InvestigationRetries = 0;
     float SteeringSide = 1.f;
     FVector LastSeen = FVector::ZeroVector;
     double SearchEnds = 0;
     bool bInvestigating = false;
     bool bChasing = false;
+    enum class EChaseMode : uint8 { Steer, Route };
+    EChaseMode ChaseMode = EChaseMode::Steer;
+    bool bChaseVisible = false;
+    bool bChaseStalled = false;
+    bool bChaseOtherFloor = false;
+    bool bChaseRouteForFloor = false;
+    bool bWalkedOffLedgesBeforeChase = true;
+    float ChaseSteerAngle = 0.f;
+    float ChaseSide = 0.f;
+    double ChaseSideUntil = 0.;
+    double ChaseModeChangedAt = 0.;
+    double ChaseRouteStartedAt = 0.;
+    FAIRequestID ChaseRouteID = FAIRequestID::InvalidRequest;
+    TOptional<FVector> LastChaseRouteGoal;
+    FVector LastChaseRouteOrigin = FVector::ZeroVector;
+    TWeakObjectPtr<UPrimitiveComponent> LastChaseRouteBlocker;
+    double LastChaseRouteAttemptAt = 0.;
+    bool bLastChaseRouteForFloor = false;
+    FVector ChaseProgressPosition = FVector::ZeroVector;
+    FVector ChaseSlideOrigin = FVector::ZeroVector;
+    FVector ChaseSlideDirection = FVector::ZeroVector;
+    TWeakObjectPtr<UPrimitiveComponent> ChaseFeelerBlocker;
+    TOptional<double> ChaseLargeBlockSince;
+    double ChaseLastProgressAt = 0.;
+    double ChaseForwardGain = 0.;
+    bool bChaseSteeringAroundBlocker = false;
+    const TCHAR* ChaseDecisionReason = TEXT("none");
+    FString ChaseFeelerSummary;
 };
 
 
