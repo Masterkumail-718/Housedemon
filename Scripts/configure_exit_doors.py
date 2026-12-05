@@ -26,7 +26,6 @@ EXIT_MESHES = {
     'Door_DrivewayBay2',
     'Door_OutsideGarageLeft',
     'Door_OutsideGarageRight',
-    'Door_Patio',
     'Door_Pool',
     'Door_Side',
 }
