@@ -1,4 +1,5 @@
 #include "HouseDemon.h"
+#include "HouseExitState.h"
 
 #include "AIController.h"
 #include "Components/CapsuleComponent.h"
@@ -296,7 +297,9 @@ bool AHouseDemon::TryStartPeek(AAIController& AI, const APawn& Player, double No
         ++PathChecks;
         auto* Path = UNavigationSystemV1::FindPathToLocationSynchronously(this, Feet, Candidate.Cover, this);
         const bool bAtCover = FVector::DistSquared(Feet, Candidate.Cover) <= FMath::Square(12.);
-        if (!bAtCover && (!Path || !Path->IsValid() || Path->IsPartial() || Path->PathPoints.Num() < 2))
+        const auto* Exits = GetWorld()->GetGameState<AHouseExitState>();
+        if (!bAtCover && (!Path || !Path->IsValid() || Path->IsPartial() || Path->PathPoints.Num() < 2 ||
+            (Exits && Exits->PathCrossesLockedExit(*Path->GetPath()))))
         {
             ++UnusablePaths;
             if (PathChecks >= MaxPathChecks) break;

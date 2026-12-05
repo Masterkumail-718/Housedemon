@@ -38,7 +38,7 @@ void AHouseDemon::ObserveDoorEvidence(const APawn& Player, double Now)
     Query.AddIgnoredActor(&Player);
     for (AHouseDoor* Door : TActorRange<AHouseDoor>(GetWorld()))
     {
-        if (FVector::DistSquared(Door->GetActorLocation(), Seen) > FMath::Square(260.f)) continue;
+        if (Door->IsExitLocked() || FVector::DistSquared(Door->GetActorLocation(), Seen) > FMath::Square(260.f)) continue;
         const double ClosedAt = Door->GetLastPlayerCloseTime();
         if (!Door->IsOpenRequested() && ClosedAt > ProcessedDoorClose && Now - ClosedAt <= .5)
         {
@@ -366,7 +366,7 @@ bool AHouseDemon::UpdateTricks(AAIController& AI, const APawn* Player, bool bVis
 
     if (Tier.bDoorTrick && Now - DoorObservedAt < 14.)
     {
-        if (auto* Door = ObservedDoor.Get(); Door &&
+        if (auto* Door = ObservedDoor.Get(); Door && !Door->IsExitLocked() &&
             ((bObservedDoorClosed && !Door->IsOpenRequested()) ||
                 (!bObservedDoorClosed && Door->CanTrickClose() && Door->IsFullyOpen())))
         {

@@ -14,6 +14,9 @@ class UPointLightComponent;
 class USpotLightComponent;
 class USphereComponent;
 class UStaticMeshComponent;
+class USoundBase;
+class USoundAttenuation;
+class UAudioComponent;
 class SWidget;
 class SWidgetSwitcher;
 class UGeometryCacheComponent;
@@ -59,7 +62,13 @@ public:
     void ToggleByPlayer();
     void RequestOpen();
     void RequestTrickClose();
-    bool CanTrickClose() const { return bSafeToCloseForTrick; }
+    bool CanTrickClose() const { return bSafeToCloseForTrick && !IsExitDoor(); }
+    bool IsExitDoor() const;
+    bool IsFrontDoor() const;
+    bool IsExitLocked() const { return bExitLocked; }
+    void SetExitLocked(bool bLocked, bool bSlamFront = false);
+    bool GetEntryThreshold(FVector& Center, FVector& Width, FVector& Inward, double& HalfWidth, double& HalfHeight) const;
+    bool CrossesLockedThreshold(const FVector& Start, const FVector& End) const;
     double GetLastPlayerCloseTime() const { return LastPlayerCloseTime; }
     bool IsOpenRequested() const { return bWantsOpen; }
     bool IsFullyOpen() const { return FMath::IsNearlyEqual(MotionAlpha, 1.f); }
@@ -74,6 +83,9 @@ protected:
 
 private:
     void SetOpenRequested(bool bOpen);
+    void RattleLock();
+    bool PrepareSecuredClose(double Now);
+    void PlaySlam();
     FTransform GetPanelTransform(float Alpha) const;
     UPROPERTY(VisibleAnywhere)
     TObjectPtr<UStaticMeshComponent> DoorMesh;
@@ -93,15 +105,40 @@ private:
     UPROPERTY(EditAnywhere, Category="Door|Demon", meta=(ToolTip="Enable only if an alternate player route stays available."))
     bool bSafeToCloseForTrick = false;
 
+    UPROPERTY(EditAnywhere, Category="Door|Exit", meta=(ToolTip="Local direction pointing into the house. Used on the door tagged FrontDoor."))
+    FVector EntryInwardHint = FVector(0, 1, 0);
+
+    UPROPERTY(EditAnywhere, Category="Door|Audio")
+    TObjectPtr<USoundBase> LockedRattleSound;
+
+    UPROPERTY(EditAnywhere, Category="Door|Audio")
+    TObjectPtr<USoundBase> SlamSound;
+
+    UPROPERTY()
+    TObjectPtr<USoundAttenuation> DoorAttenuation;
+
+    TWeakObjectPtr<UAudioComponent> RattleAudio;
     void BeginPlay() override;
 
     UPROPERTY(VisibleAnywhere)
     TObjectPtr<UBoxComponent> DoorCollision;
 
+    UPROPERTY(VisibleAnywhere)
+    TObjectPtr<UBoxComponent> ExitThreshold;
+
     FQuat ClosedRotation = FQuat::Identity;
+    FQuat RestMeshRotation = FQuat::Identity;
     float MotionAlpha = 0.0f;
     bool bWantsOpen = false;
     bool bOpeningStarted = false;
+    bool bExitLocked = false;
+    bool bSlamPending = false;
+    bool bSlamMoving = false;
+    double CloseAfter = 0.;
+    double SlamWaitUntil = 0.;
+    double NextSecuredCloseCheck = 0.;
+    double RattleStartedAt = -1.;
+    double NextRattleAt = 0.;
     double LastPlayerCloseTime = -1.;
 };
 

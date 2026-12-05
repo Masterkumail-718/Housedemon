@@ -1,6 +1,6 @@
 # Saving Child Knowledge Graph
 
-**Current version:** 0.15.1\
+**Current version:** 0.15.2\
 **Engine:** Unreal Engine 5.4.4  
 **Working title:** Saving Child  
 **Release title:** House Demon
@@ -46,6 +46,10 @@ flowchart TD
     Capture --> Recovery["Relocate to a distant indoor patrol point and fade back"]
     Player --> Movement["Walk, look, jump, crouch, prone and sprint"]
     Player --> Interact["E interact"]
+    Player -->|150 cm inside the front threshold| Entry["One-shot house entry"]
+    Entry --> Exits["Slam front door and secure tagged exits"]
+    Exits -->|Interact| Rattle["Spatial rattle and visual shake"]
+    Exits -->|Cut sealed thresholds| ChaseRoute
     Player --> Slots["Five numbered inventory slots"]
     Player --> Pause["Pause menu"]
     Interact --> World
@@ -74,6 +78,9 @@ flowchart TD
 | PEEK | `Source/SavingChild/HouseDemonPeek.cpp` | Uses open-door jambs and projected navmesh edges 9–35 m away, preferring 12–25 m. Samples a 4 m grid cell at most once per 5 s and caches candidates for 3 s. Walks a checked hidden route, reveals the existing Look Around pose for 1.5–3 s, then returns to cover. Noise or a player inside 8 m starts withdrawal. Normal awareness takes priority. `HouseDemon.PeekFrequency` scales automatic timing and `HouseDemon.ForcePeek` bypasses timing while keeping fairness and the shared budget |
 | Predator locomotion | `Source/SavingChild/HouseDemon.cpp/.h` | Non-chase turn rate defaults to 120 degrees/s. Walk variation defaults to ±15% over six seconds and scales the existing walk cache to match movement |
 | Door traversal | `Source/SavingChild/HouseDemon.cpp/.h` and `Source/SavingChild/SavingChild.cpp/.h` | Route and sight-door checks, editable 0.25 s open delay, swing clearance, timeout, and `OnOpeningStarted` sound hook. Open crossings use the doorway geometry from the closed panel pose. The moving panel keeps physical collision and is excluded from nav generation |
+| Exit lock and entry | `Source/SavingChild/HouseExitState.cpp/.h` and `HouseExitDoor.cpp` | The non-replicated entry and lock flags on `AHouseExitState` are exposed to future save code. Entry uses the one `FrontDoor` and its local `EntryInwardHint`; it ignores interior doors. A sealed threshold blocks pawns, cuts Recast navigation, and invalidates committed paths that cross it |
+| Prototype exit setup | [configure_exit_doors.py](Scripts/configure_exit_doors.py) | Run via **Tools → Execute Python Script** in UE 5.4. Imports the supplied rattle and synthetic slam placeholder and marks Front, Patio, Pool, Side, both Outside Garage doors and both Driveway Bay doors. The helper isolates prototype mesh names and coordinates from gameplay code |
+| Exit audio and debugging | `Content/Audio/` and `Source/SavingChild/HouseExitDoor.cpp` | `SC_LockedDoorRattle` is the provided Wave. `SC_DoorSlam_Placeholder` is temporary. Both spatialize at the door. Use `HouseDoors.Debug 1`, `HouseDoors.TriggerEntry`, `HouseDoors.LockExits`, and `HouseDoors.UnlockExits`. The entry command fires once per session and unlock does not reset it |
 | Pickup bounce | `Source/SavingChild/HouseDemon.cpp`, `Source/SavingChild/SavingChild.cpp` and `Config/DefaultEngine.ini` | Dedicated demon collider and matching drop response. Player capsule remains clear of dropped items |
 | Version | [DefaultGame.ini](Config/DefaultGame.ini) | Unreal project version and map packaging |
 | Prototype level | `Content/Maps/PrototypeHouse.umap` | Furnished test house, porch spawn, lighting, doors and item placements |
@@ -95,6 +102,7 @@ The original project used version 0.1.0. Versions 0.2.0 through 0.4.0 label earl
 
 | Version | Changes | Verification |
 | --- | --- | --- |
+| **0.15.2** | Added one-shot entry detection, exterior-only locks, a safe front-door slam, silent-to-AI rattles, and sealed navigation thresholds. Imported the provided rattle and a temporary slam and tagged the prototype exits through the editor helper. | UE 5.4.4 editor compile/link and headless reload passed. Verified eight tagged exits across 40 doors, both SoundWave references, and the game-state class. Gameplay acceptance tests 1–9 remain UNVERIFIED. |
 | **0.15.1** | Replaced the default Stalk and WatchDoor actions with a distant PEEK and physical withdrawal. Added cached cover discovery, player-view checks, tier timing, the frequency multiplier, and the force command. | UE 5.4.4 editor target compiled and linked. Static scope and tuning checks passed. Gameplay acceptance tests and runtime profiling remain UNVERIFIED. |
 | **0.15.0** | Added tiered awareness, close and rear sensing, stance-based noise, shrinking walk and spot searches, exclusion volumes, objective gaps, and shared limits for non-chase pacing. Kept the standing proximity trigger and established pursuit tuning. | UE 5.4.4 editor target compiled and linked. Static scope and tuning checks passed. Gameplay acceptance tests 1–10 are UNVERIFIED and await user playtests. |
 | **0.14.2** | Made pursuit steering-first and isolated it from patrol, search, hearing, menace retreats and tricks by default. Added short obstacle feelers, a progress-based route escalation, last-sighting pursuit, and chase diagnostics. Loose physics props pass through the movement capsule and retain the separate bounce collider. | UE 5.4.4 editor target compiled and linked. Static tuning, chase priority, collision and file-scope checks passed. Acceptance playtests 1–8 remain pending. |

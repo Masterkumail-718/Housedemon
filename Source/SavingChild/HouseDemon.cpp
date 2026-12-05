@@ -1,4 +1,5 @@
 #include "HouseDemon.h"
+#include "HouseExitState.h"
 #include "AIController.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -113,6 +114,17 @@ AHouseDemon::EMoveOutcome AHouseDemon::RequestRoute(AAIController& AI, const FVe
     RouteID = FAIRequestID::InvalidRequest;
     Result = AI.MoveTo(Request, &Path);
     RouteGoal = Goal;
+    if (Path.IsValid())
+    {
+        const auto* Exits = GetWorld()->GetGameState<AHouseExitState>();
+        if (Exits && Exits->PathCrossesLockedExit(*Path))
+        {
+            AbortRouteKeepingVelocity(AI);
+            RouteOutcome = EMoveOutcome::Failed;
+            RouteResult = TEXT("Route crosses a locked exit");
+            return RouteOutcome;
+        }
+    }
     switch (Result.Code)
     {
     case EPathFollowingRequestResult::RequestSuccessful:
@@ -354,7 +366,7 @@ AHouseDoor* AHouseDemon::FindBlockingDoor(const FVector& RouteTarget, const APaw
         Capsule->GetCollisionObjectType(), Shape, Query, FCollisionResponseParams(Capsule->GetCollisionResponseToChannels())))
         return nullptr;
     auto* Door = Cast<AHouseDoor>(Hit.GetActor());
-    return Door && (!Door->IsFullyOpen() || !Door->IsOpenRequested()) ? Door : nullptr;
+    return Door && !Door->IsExitLocked() && (!Door->IsFullyOpen() || !Door->IsOpenRequested()) ? Door : nullptr;
 }
 
 void AHouseDemon::ClearDoorWait()
@@ -369,7 +381,7 @@ void AHouseDemon::ClearDoorWait()
 bool AHouseDemon::TryOpenDoorway(AAIController& AI, AHouseDoor& Door, const FVector& Goal, double Now,
     const TOptional<FVector>& PatrolGoal, bool bJustOpened)
 {
-    if (!Door.IsOpenRequested() || !Door.IsFullyOpen() ||
+    if (Door.IsExitLocked() || !Door.IsOpenRequested() || !Door.IsFullyOpen() ||
         (RecentCrossingDoor.Get() == &Door && Now < CrossingRetryAfter))
         return false;
 
@@ -447,7 +459,8 @@ bool AHouseDemon::UpdateDoorTraversal(AAIController& AI, const APawn* Player, do
     if (LocalMode == ELocalMove::DoorCrossing)
     {
         const bool bFinished = !LocalTarget.IsSet();
-        if (!bFinished && !bCrossingBlockedByPanel && CrossingDoor.IsValid() && Now < LocalMoveExpires &&
+        const bool bLocked = CrossingDoor.IsValid() && CrossingDoor->IsExitLocked();
+        if (!bLocked && !bFinished && !bCrossingBlockedByPanel && CrossingDoor.IsValid() && Now < LocalMoveExpires &&
             !HasStalled(AI, LocalTarget.GetValue()))
             return true;
 
@@ -457,13 +470,20 @@ bool AHouseDemon::UpdateDoorTraversal(AAIController& AI, const APawn* Player, do
         ClearLocalMove();
         ResetProgress();
         NextRouteAttempt = Now;
-        if (bFinished && PatrolGoal.IsSet() && !bChasing && !bInvestigating &&
+        if (!bLocked && bFinished && PatrolGoal.IsSet() && !bChasing && !bInvestigating &&
             RequestRoute(AI, PatrolGoal.GetValue(), 25.f, true, false, false) == EMoveOutcome::Moving)
             return true;
     }
 
     if (auto* Door = WaitingDoor.Get())
     {
+        if (Door->IsExitLocked())
+        {
+            ClearDoorWait();
+            ResetProgress();
+            NextRouteAttempt = Now;
+            return false;
+        }
         const bool bPlayerChangedSides = bChasing && bChaseVisible && FVector::DistSquared2D(LastSeen, DoorChaseGoal) > FMath::Square(100.f) &&
             FVector::DotProduct(LastSeen - DoorContact, DoorApproach) < -Radius;
         const bool bOpened = Door->IsOpenRequested() && Door->IsFullyOpen();
@@ -587,7 +607,8 @@ bool AHouseDemon::UpdateDoorTraversal(AAIController& AI, const APawn* Player, do
                 return true;
         }
     }
-    if (!Door || !RouteTarget.IsSet() || (DeferredDoor.Get() == Door && Now < DoorRetryAfter)) return false;
+    if (!Door || Door->IsExitLocked() || !RouteTarget.IsSet() ||
+        (DeferredDoor.Get() == Door && Now < DoorRetryAfter)) return false;
 
     if (!bChasing && !bInvestigating && RouteOutcome == EMoveOutcome::Moving)
         PausedPatrolGoal = RouteGoal;
@@ -930,6 +951,26 @@ void AHouseDemon::UpdatePatrol(AAIController& AI, double Now)
     }
     RouteOutcome = EMoveOutcome::Failed;
     RouteResult = TEXT("No reachable patrol destination");
+    const auto* Exits = GetWorld()->GetGameState<AHouseExitState>();
+    if (Exits && Exits->AreExitsLocked())
+    {
+        // A demon caught on the exterior stays on its reachable navigation.
+        // An isolated or unnavigated position rests and retries without pushing a seal.
+        FNavLocation Nearby;
+        const FVector Feet = GetNavAgentLocation();
+        for (int32 Attempt = 0; Nav && Attempt < 3; ++Attempt)
+        {
+            if (Nav->GetRandomReachablePointInRadius(Feet, 350.f, Nearby) &&
+                FVector::DistSquared2D(Feet, Nearby.Location) > FMath::Square(90.) &&
+                RequestRoute(AI, Nearby.Location, 25.f, true, false, false) == EMoveOutcome::Moving)
+            {
+                ResetProgress();
+                return;
+            }
+        }
+        NextRouteAttempt = Now + 2.;
+        return;
+    }
     BeginRecovery(AI, TEXT("no reachable patrol destination"), TEXT("Patrol"), AttemptedGoal);
 }
 

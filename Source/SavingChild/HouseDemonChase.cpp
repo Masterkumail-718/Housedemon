@@ -174,7 +174,11 @@ bool AHouseDemon::UpdateChase(AAIController& AI, const APawn* Player, double Now
         {
             Result.Clearance = FMath::Clamp(Result.Hit.Distance / Length, 0., 1.);
             const auto* Door = Cast<AHouseDoor>(Result.Hit.GetActor());
-            if (Door && (!Door->IsOpenRequested() || !Door->IsFullyOpen()))
+            if (Door && Door->IsExitLocked())
+            {
+                Result.Obstacle = EObstacle::Large;
+            }
+            else if (Door && (!Door->IsOpenRequested() || !Door->IsFullyOpen()))
             {
                 Result.Obstacle = EObstacle::Door;
             }
@@ -280,6 +284,12 @@ bool AHouseDemon::UpdateChase(AAIController& AI, const APawn* Player, double Now
             ChaseModeChangedAt = ChaseRouteStartedAt = Now;
             bChaseRouteForFloor = bChaseOtherFloor;
             ChaseSteerAngle = 0.f;
+            return true;
+        }
+        if (const auto* Door = Cast<AHouseDoor>(Direct.Hit.GetActor()); Door && Door->IsExitLocked() && !bChaseVisible)
+        {
+            EndChase(AI);
+            ChaseDecisionReason = TEXT("last sighting unreachable beyond secured exit");
             return true;
         }
         ChaseDecisionReason = TEXT("route unavailable; keep steering");

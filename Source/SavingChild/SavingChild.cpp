@@ -1,6 +1,10 @@
 #include "SavingChild.h"
 #include "HouseDemonAwareness.h"
+#include "HouseExitState.h"
 
+#include "NavAreas/NavArea_Null.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundWave.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "GeometryCacheComponent.h"
@@ -64,12 +68,41 @@ AHouseDoor::AHouseDoor()
     DoorCollision->SetGenerateOverlapEvents(false);
     // AI plans across the threshold and negotiates the movable panel at runtime.
     DoorCollision->SetCanEverAffectNavigation(false);
+
+    ExitThreshold = CreateDefaultSubobject<UBoxComponent>(TEXT("SecuredExitThreshold"));
+    ExitThreshold->SetupAttachment(RootComponent);
+    ExitThreshold->SetAbsolute(true, true, true);
+    ExitThreshold->SetCollisionProfileName(TEXT("BlockAllDynamic"));
+    ExitThreshold->SetCollisionResponseToAllChannels(ECR_Ignore);
+    ExitThreshold->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+    ExitThreshold->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+    ExitThreshold->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    ExitThreshold->SetGenerateOverlapEvents(false);
+    ExitThreshold->CanCharacterStepUpOn = ECB_No;
+    ExitThreshold->bDynamicObstacle = true;
+    ExitThreshold->SetAreaClassOverride(UNavArea_Null::StaticClass());
+    ExitThreshold->SetCanEverAffectNavigation(false);
+
+    DoorAttenuation = CreateDefaultSubobject<USoundAttenuation>(TEXT("DoorSoundAttenuation"));
+    DoorAttenuation->Attenuation.bSpatialize = true;
+    DoorAttenuation->Attenuation.AttenuationShapeExtents = FVector(120., 0., 0.);
+    DoorAttenuation->Attenuation.FalloffDistance = 850.f;
+    static ConstructorHelpers::FObjectFinderOptional<USoundWave> Rattle(TEXT("/Game/Audio/SC_LockedDoorRattle"));
+    static ConstructorHelpers::FObjectFinderOptional<USoundWave> Slam(TEXT("/Game/Audio/SC_DoorSlam_Placeholder"));
+    LockedRattleSound = Rattle.Get();
+    if (!LockedRattleSound)
+    {
+        static ConstructorHelpers::FObjectFinderOptional<USoundWave> RattleFallback(TEXT("/Game/Audio/SC_LockedDoorRattle_Placeholder"));
+        LockedRattleSound = RattleFallback.Get();
+    }
+    SlamSound = Slam.Get();
 }
 
 void AHouseDoor::BeginPlay()
 {
     Super::BeginPlay();
     ClosedRotation = RootComponent->GetRelativeRotation().Quaternion();
+    RestMeshRotation = DoorMesh->GetRelativeRotation().Quaternion();
     DoorCollision->SetCanEverAffectNavigation(false);
 
     if (const UStaticMesh* Mesh = DoorMesh->GetStaticMesh())
@@ -93,6 +126,15 @@ void AHouseDoor::BeginPlay()
     {
         DoorCollision->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     }
+    if (IsExitDoor() && DoorCollision->IsCollisionEnabled())
+    {
+        const FTransform Closed = GetPanelTransform(0.f);
+        FVector Extent = DoorCollision->GetScaledBoxExtent();
+        double& Depth = Extent.X >= Extent.Y ? Extent.Y : Extent.X;
+        Depth = FMath::Max(Depth, 14.);
+        ExitThreshold->SetBoxExtent(Extent + FVector(4., 4., 12.));
+        ExitThreshold->SetWorldLocationAndRotation(Closed.GetLocation(), Closed.GetRotation());
+    }
 }
 
 void AHouseDoor::Toggle()
@@ -102,6 +144,11 @@ void AHouseDoor::Toggle()
 
 void AHouseDoor::ToggleByPlayer()
 {
+    if (bExitLocked)
+    {
+        RattleLock();
+        return;
+    }
     if (bWantsOpen) LastPlayerCloseTime = GetWorld()->GetTimeSeconds();
     Toggle();
     FHouseNoiseSystem::Emit(*this, EHouseNoise::Door, GetPanelCenter());
@@ -109,7 +156,7 @@ void AHouseDoor::ToggleByPlayer()
 
 void AHouseDoor::RequestTrickClose()
 {
-    if (bSafeToCloseForTrick) SetOpenRequested(false);
+    if (CanTrickClose()) SetOpenRequested(false);
 }
 
 void AHouseDoor::RequestOpen()
@@ -119,7 +166,7 @@ void AHouseDoor::RequestOpen()
 
 void AHouseDoor::SetOpenRequested(bool bOpen)
 {
-    if (bWantsOpen == bOpen) return;
+    if (bExitLocked || bWantsOpen == bOpen) return;
     bWantsOpen = bOpen;
     bOpeningStarted = false;
     SetActorTickEnabled(true);
@@ -183,16 +230,32 @@ void AHouseDoor::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
 
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (RattleStartedAt >= 0.)
+    {
+        const double Age = Now - RattleStartedAt;
+        const double Alpha = FMath::Clamp(Age / .4, 0., 1.);
+        const double Shake = FMath::DegreesToRadians(1.15) * FMath::Sin(Alpha * 6. * PI) * (1. - Alpha);
+        DoorMesh->SetRelativeRotation(RestMeshRotation * FQuat(FVector::UpVector, Shake));
+        if (Alpha >= 1.) RattleStartedAt = -1.;
+    }
+    if (bExitLocked && !PrepareSecuredClose(Now)) return;
+
     const float Target = bWantsOpen ? 1.0f : 0.0f;
     const FCollisionObjectQueryParams PawnOnly(ECC_Pawn);
     const FCollisionQueryParams Query(SCENE_QUERY_STAT(DoorClearance), false, this);
     // Check small arcs so a slow frame cannot move the panel through a player.
-    float Remaining = DeltaSeconds * 1.65f;
+    float Remaining = DeltaSeconds * (bSlamMoving ? 4.f : 1.65f);
     while (Remaining > KINDA_SMALL_NUMBER)
     {
         if (FMath::IsNearlyEqual(MotionAlpha, Target))
         {
-            SetActorTickEnabled(false);
+            if (bSlamMoving)
+            {
+                bSlamMoving = false;
+                PlaySlam();
+            }
+            if (RattleStartedAt < 0.) SetActorTickEnabled(false);
             return;
         }
         const float Step = FMath::Min(Remaining, 0.035f);
@@ -892,7 +955,8 @@ void ASavingChildHUD::DrawHUD()
     AActor* Focus = Player->TraceFocus();
     if (const AHouseDoor* Door = Cast<AHouseDoor>(Focus))
     {
-        DrawCentered(TEXT("[E] ") + Door->GetPrompt(), MidX, MidY + 18 * Scale, 1.15f, Text);
+        if (!Door->IsExitLocked())
+            DrawCentered(TEXT("[E] ") + Door->GetPrompt(), MidX, MidY + 18 * Scale, 1.15f, Text);
     }
     else if (const AHousePickup* Pickup = Cast<AHousePickup>(Focus))
     {
@@ -1180,6 +1244,7 @@ void ASavingChildPlayerController::EndPlay(const EEndPlayReason::Type EndPlayRea
 ASavingChildGameMode::ASavingChildGameMode()
 {
     DefaultPawnClass = ASavingChildCharacter::StaticClass();
+    GameStateClass = AHouseExitState::StaticClass();
     PlayerControllerClass = ASavingChildPlayerController::StaticClass();
     HUDClass = ASavingChildHUD::StaticClass();
 }
