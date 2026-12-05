@@ -30,6 +30,7 @@ void AHouseDemon::InitializeIntensity()
     Rising.DetectionFillRate = 1.f;
     Rising.DetectionDecayRate = .23f;
     Rising.ToySequenceCooldown = 55.f;
+    Rising.PeekInterval = FVector2D(45., 70.);
     Rising.RestSeconds = FVector2D(2.5, 4.5);
     Rising.CueProbability = .7f;
     Rising.TrickCooldown = 45.f;
@@ -41,6 +42,7 @@ void AHouseDemon::InitializeIntensity()
     Late.DetectionFillRate = 1.15f;
     Late.DetectionDecayRate = .20f;
     Late.ToySequenceCooldown = 42.f;
+    Late.PeekInterval = FVector2D(35., 55.);
     Late.RestSeconds = FVector2D(2., 4.);
     Late.CueProbability = .4f;
     Late.TrickCooldown = 32.f;
@@ -52,6 +54,7 @@ void AHouseDemon::InitializeIntensity()
     Final.DetectionFillRate = 1.30f;
     Final.DetectionDecayRate = .17f;
     Final.ToySequenceCooldown = 32.f;
+    Final.PeekInterval = FVector2D(25., 40.);
     Final.RestSeconds = FVector2D(1.5, 3.5);
     Final.CueProbability = .2f;
     Final.TrickCooldown = 24.f;
@@ -456,7 +459,8 @@ bool AHouseDemon::UpdateMenace(AAIController& AI, bool bVisible, bool bNearby, b
 
     if (Menace < 1.f || !bNearby || Now < NextBreatherAttempt || WaitingDoor.IsValid() ||
         LocalMode == ELocalMove::DoorCrossing || bInvestigating || !EvidencePoints.IsEmpty() ||
-        SpotLookTarget.IsSet() || SearchEnds > Now || Trick != EPredatorTrick::None || !HasToySequenceBudget(Now))
+        SpotLookTarget.IsSet() || SearchEnds > Now || Trick != EPredatorTrick::None ||
+        PeekPhase != EPeekPhase::None || !HasToySequenceBudget(Now))
         return false;
 
     NextBreatherAttempt = Now + 2.;

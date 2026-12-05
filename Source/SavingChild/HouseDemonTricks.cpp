@@ -111,6 +111,7 @@ void AHouseDemon::RecordToyAction(double Now)
 
 void AHouseDemon::CancelPacing(AAIController& AI, const TCHAR* Reason)
 {
+    if (PeekPhase != EPeekPhase::None) EndPeek(AI, Reason);
     if (Trick == EPredatorTrick::None && BreatherTravelEnds <= 0. && BreatherEnds <= 0. && !bToySpot) return;
     if (Trick != EPredatorTrick::None || BreatherTravelEnds > 0.) CancelTrick(AI);
     if (bToySpot)
@@ -141,7 +142,7 @@ bool AHouseDemon::TryWatchArea(AAIController& AI, const FVector& Area, double No
     if (!Nav) return false;
     const FVector Feet = GetNavAgentLocation();
     constexpr double StandOff = 450.;
-    if (FMath::FRand() < .5f)
+    if (GetIntensityTier().bLegacyWatchAndStalk && FMath::FRand() < .5f)
     {
         for (AHouseDoor* Door : TActorRange<AHouseDoor>(GetWorld()))
         {
@@ -169,7 +170,7 @@ bool AHouseDemon::TryWatchArea(AAIController& AI, const FVector& Area, double No
     }
 
     const float StartAngle = FMath::FRandRange(0.f, 360.f);
-    for (int32 Index = 0; Index < 4; ++Index)
+    for (int32 Index = 0; GetIntensityTier().bLegacyWatchAndStalk && Index < 4; ++Index)
     {
         const FVector Direction = FVector::ForwardVector.RotateAngleAxis(StartAngle + Index * 90.f, FVector::UpVector);
         FNavLocation Point;

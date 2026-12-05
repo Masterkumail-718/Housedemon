@@ -56,6 +56,12 @@ struct FHouseDemonIntensityTier
 
     UPROPERTY(EditAnywhere, Category="Intensity")
     FVector2D RestSeconds = FVector2D(3., 5.);
+
+    UPROPERTY(EditAnywhere, Category="Intensity", meta=(Units="s"))
+    FVector2D PeekInterval = FVector2D(60., 90.);
+
+    UPROPERTY(EditAnywhere, Category="Intensity")
+    bool bLegacyWatchAndStalk = false;
 };
 
 UCLASS()
@@ -70,6 +76,7 @@ public:
     void ValidatePatrol();
 #endif
     void Tick(float DeltaSeconds) override;
+    bool ForcePeek();
 
 protected:
     void BeginPlay() override;
@@ -94,6 +101,52 @@ private:
     TOptional<FVector> GetToyArea(double Now) const;
     void UpdateBell(bool bHunting, double Now);
     bool IsVisibleToPlayer(const APawn& Player, const FVector& Point, const AActor* Target = nullptr) const;
+
+    enum class EPeekPhase : uint8 { None, Approach, Reveal, Hold, Withdraw };
+    struct FPeekCandidate
+    {
+        FVector Reveal;
+        FVector Cover;
+        bool bDoorway;
+    };
+    void AdvancePeekSchedule(double Now);
+    const TCHAR* GetPeekBlockReason(double Now) const;
+    void RefreshPeekCandidates(const APawn& Player, double Now);
+    bool TryStartPeek(AAIController& AI, const APawn& Player, double Now, bool bForced = false);
+    bool UpdatePeek(AAIController& AI, const APawn& Player, double Now);
+    void EndPeek(AAIController& AI, const TCHAR* Reason);
+    bool CanPlayerSeePeek(const APawn& Player, const FVector& Feet, bool bRequireInFrame) const;
+    void LogPeek(const TCHAR* Message, bool bForced = false) const;
+
+    EPeekPhase PeekPhase = EPeekPhase::None;
+    TArray<FPeekCandidate> PeekCandidates;
+    TOptional<FVector> PeekArea;
+    FVector PeekReveal = FVector::ZeroVector;
+    FVector PeekCover = FVector::ZeroVector;
+    double NextPeekAreaRefresh = 0.;
+    double NextPeekScan = 0.;
+    double NextPeekAttempt = 0.;
+    double PeekPhaseEnds = 0.;
+    double PeekLastClock = 0.;
+    double PeekFirstAllowedAt = 0.;
+    double PeekTimeRemaining = 0.;
+    int32 PeekScanCount = 0;
+    bool bForcedPeek = false;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Peek", meta=(ClampMin="1", Units="cm"))
+    float PeekMinDistance = 900.f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Peek", meta=(Units="cm"))
+    FVector2D PeekPreferredDistance = FVector2D(1200., 2500.);
+
+    UPROPERTY(EditAnywhere, Category="Demon|Peek", meta=(ClampMin="1", Units="cm"))
+    float PeekMaxDistance = 3500.f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Peek", meta=(ClampMin="1", Units="cm"))
+    float PeekWithdrawDistance = 800.f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Peek", meta=(Units="s"))
+    FVector2D PeekHoldSeconds = FVector2D(1.5, 3.);
     EPredatorTrick Trick = EPredatorTrick::None;
     TWeakObjectPtr<AActor> TrickActor;
     TWeakObjectPtr<AHousePickup> CarriedPickup;
@@ -296,7 +349,7 @@ private:
     UPROPERTY()
     TObjectPtr<class UGeometryCache> RunClip;
     void SetRunning(bool bRun);
-    enum class ELocalMove : uint8 { None, Investigate, Recovery, DoorRetreat, DoorCrossing };
+    enum class ELocalMove : uint8 { None, Investigate, Recovery, DoorRetreat, DoorCrossing, Peek };
     bool HasWalkableRoute(const FVector& Start, const FVector& End,
         const AActor* IgnoredActor = nullptr, FVector* CheckedEnd = nullptr);
     void SetLocalMove(AAIController& AI, const FVector& Target, ELocalMove Mode, double Expires = 0.);

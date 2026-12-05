@@ -1,6 +1,6 @@
 # Saving Child Knowledge Graph
 
-**Current version:** 0.15.0\
+**Current version:** 0.15.1\
 **Engine:** Unreal Engine 5.4.4  
 **Working title:** Saving Child  
 **Release title:** House Demon
@@ -38,6 +38,9 @@ flowchart TD
     Search -->|Player detected| Chase
     Search -->|Search complete| Patrol
     Awareness -->|No sight, no chase, meter below 0.5| Pacing["Physical tricks or menace retreat"]
+    Pacing -->|Eligible and cover is available| Peek["Walk to cover, peek, then withdraw"]
+    Peek -->|Heard noise| Investigate
+    Peek -->|Gate closes| Awareness
     Pacing -->|Sight or awareness reaches threshold| Awareness
     Chase -->|Close and visible| Capture["Demon close-up and blackout"]
     Capture --> Recovery["Relocate to a distant indoor patrol point and fade back"]
@@ -67,7 +70,8 @@ flowchart TD
 | Awareness and intensity | `Source/SavingChild/HouseDemon.cpp` and `Source/SavingChild/HouseDemonBehavior.cpp` | Tiered vision buildup and decay, close and rear sensing before a chase, and randomized menace rests. `HouseDemon.Intensity` selects tiers 1–4. `HouseDemon.DebugAwareness 1` logs meter, menace, hearing, search points, toy choices, and aborts. Default is `0` |
 | Hearing | `Source/SavingChild/HouseDemonAwareness.cpp/.h`, `SavingChild.cpp`, and `HouseDemonBehavior.cpp` | Shared events for steps and first pickup landing. Default ignore kinds include doors, drawers, and lockers. Every emitter may flag its event silent. Hearing produces investigation evidence |
 | Search | `Source/SavingChild/HouseDemonBehavior.cpp` and `HouseDemonAwareness.cpp/.h` | After the lead, pick alternate near and far points on shrinking rings and turn in place for a SPOT. Add a `HouseDemonSearchExclusion` actor and size its box where the demon must never select a target. Tag objective actors `DemonSearchGoal` to reserve a 145 cm gap. Projected WALK targets are checked again after projection |
-| Predator tricks | `Source/SavingChild/HouseDemonTricks.cpp` and `Source/SavingChild/SavingChild.cpp` | Physical routes, watched doorways, stalking past evidence, hidden item placement, existing light toggles, and cue hooks. Tricks and retreats share a three-action sequence budget. Enable `MovableByDemon` on optional pickups only and `SafeToCloseForTrick` on doors with an alternate usable route |
+| Predator tricks | `Source/SavingChild/HouseDemonTricks.cpp` and `Source/SavingChild/SavingChild.cpp` | Physical routes, hidden item placement, existing light toggles, and cue hooks. Stalk and WatchDoor remain behind the off-by-default tier flag `bLegacyWatchAndStalk`. Tricks and retreats share a three-action sequence budget. Enable `MovableByDemon` on optional pickups only and `SafeToCloseForTrick` on doors with an alternate usable route |
+| PEEK | `Source/SavingChild/HouseDemonPeek.cpp` | Uses open-door jambs and projected navmesh edges 9–35 m away, preferring 12–25 m. Samples a 4 m grid cell at most once per 5 s and caches candidates for 3 s. Walks a checked hidden route, reveals the existing Look Around pose for 1.5–3 s, then returns to cover. Noise or a player inside 8 m starts withdrawal. Normal awareness takes priority. `HouseDemon.PeekFrequency` scales automatic timing and `HouseDemon.ForcePeek` bypasses timing while keeping fairness and the shared budget |
 | Predator locomotion | `Source/SavingChild/HouseDemon.cpp/.h` | Non-chase turn rate defaults to 120 degrees/s. Walk variation defaults to ±15% over six seconds and scales the existing walk cache to match movement |
 | Door traversal | `Source/SavingChild/HouseDemon.cpp/.h` and `Source/SavingChild/SavingChild.cpp/.h` | Route and sight-door checks, editable 0.25 s open delay, swing clearance, timeout, and `OnOpeningStarted` sound hook. Open crossings use the doorway geometry from the closed panel pose. The moving panel keeps physical collision and is excluded from nav generation |
 | Pickup bounce | `Source/SavingChild/HouseDemon.cpp`, `Source/SavingChild/SavingChild.cpp` and `Config/DefaultEngine.ini` | Dedicated demon collider and matching drop response. Player capsule remains clear of dropped items |
@@ -91,6 +95,7 @@ The original project used version 0.1.0. Versions 0.2.0 through 0.4.0 label earl
 
 | Version | Changes | Verification |
 | --- | --- | --- |
+| **0.15.1** | Replaced the default Stalk and WatchDoor actions with a distant PEEK and physical withdrawal. Added cached cover discovery, player-view checks, tier timing, the frequency multiplier, and the force command. | UE 5.4.4 editor target compiled and linked. Static scope and tuning checks passed. Gameplay acceptance tests and runtime profiling remain UNVERIFIED. |
 | **0.15.0** | Added tiered awareness, close and rear sensing, stance-based noise, shrinking walk and spot searches, exclusion volumes, objective gaps, and shared limits for non-chase pacing. Kept the standing proximity trigger and established pursuit tuning. | UE 5.4.4 editor target compiled and linked. Static scope and tuning checks passed. Gameplay acceptance tests 1–10 are UNVERIFIED and await user playtests. |
 | **0.14.2** | Made pursuit steering-first and isolated it from patrol, search, hearing, menace retreats and tricks by default. Added short obstacle feelers, a progress-based route escalation, last-sighting pursuit, and chase diagnostics. Loose physics props pass through the movement capsule and retain the separate bounce collider. | UE 5.4.4 editor target compiled and linked. Static tuning, chase priority, collision and file-scope checks passed. Acceptance playtests 1–8 remain pending. |
 | **0.14.1** | Added adjustable non-chase turning and smooth walk pace with synchronized cache playback. Kept the chase gait and timings at baseline. New gesture clips remain pending the upper-body cloth bake and visual review. | UE 5.4 editor build passed. Non-chase pace and gait handoff await playtests. |

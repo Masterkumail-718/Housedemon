@@ -630,10 +630,12 @@ void AHouseDemon::UpdateDestination()
 
     APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
     auto* Character = Cast<ASavingChildCharacter>(Player);
+    if (Player) AdvancePeekSchedule(Now);
     bChaseVisible = false;
     bAwarenessVisible = false;
     if (Character && Character->IsBeingCaptured())
     {
+        if (PeekPhase != EPeekPhase::None) EndPeek(*AI, TEXT("capture in progress"));
         ChaseDecisionReason = TEXT("capture in progress");
         return;
     }
@@ -702,9 +704,16 @@ void AHouseDemon::UpdateDestination()
         return;
     }
 
-    // Noise can supply evidence, but cannot authorize pursuit.
-    if (!bAwarenessVisible) ConsiderNoise(*AI, Now, bProtected);
+    if (!Player && PeekPhase != EPeekPhase::None) EndPeek(*AI, TEXT("no player pawn"));
+    const bool bPeeking = Player && PeekPhase != EPeekPhase::None && UpdatePeek(*AI, *Player, Now);
+    // An exposed peek withdraws before using the same noise as investigation evidence.
+    if (!bPeeking && !bAwarenessVisible) ConsiderNoise(*AI, Now, bProtected);
     if (UpdateMenace(*AI, bAwarenessVisible, bNearby, bProtected, Now)) return;
+    if (bPeeking || (Player && !bProtected && TryStartPeek(*AI, *Player, Now)))
+    {
+        UpdateBell(false, Now);
+        return;
+    }
     if ((!bInvestigating || Trick != EPredatorTrick::None) && !bToySpot &&
         UpdateTricks(*AI, Player, bAwarenessVisible, bProtected, Now))
     {
