@@ -1,6 +1,6 @@
 # Saving Child Knowledge Graph
 
-**Current version:** 0.11.2  
+**Current version:** 0.14.1\
 **Engine:** Unreal Engine 5.4.4  
 **Working title:** Saving Child  
 **Release title:** House Demon
@@ -18,9 +18,15 @@ flowchart TD
     Investigate -->|Arrived| Search["Look around"]
     Investigate -->|Retries exhausted| Patrol
     Investigate -->|Player detected| Chase
+    Patrol -->|Door blocks route| DoorWait["Stop, request opening, and resume when clear"]
+    Chase -->|Door blocks route or interrupts sight| DoorWait
+    Investigate -->|Door blocks route| DoorWait
+    DoorWait -->|Panel opens| DoorCross["Continue past the threshold"]
+    Chase -->|Open doorway on approach| DoorCross
     Chase -->|Movement stalls| Unstick["Try a short walkable recovery route"]
     Patrol -->|No reachable route| Unstick
-    Unstick -->|Visible player| Chase
+    Unstick -->|Visible player| PursuitStep["Prefer a clear step that advances or reopens pursuit"]
+    PursuitStep --> Chase
     Unstick -->|Patrol route available| Patrol
     Search -->|Player detected| Chase
     Search -->|Search complete| Patrol
@@ -48,6 +54,11 @@ flowchart TD
 | Demon | `Source/SavingChild/HouseDemon.cpp` and `Content/HouseDemon_PanelMoves/DemonWalkCycle.uasset` | Sight, walk/run pursuit, investigation, patrol, local detours and movement recovery |
 | Indoor routes | `Source/SavingChild/HouseNavigationSurface.cpp` and `Scripts/place_house_demon.py` | Supply house triangles to navigation and place reachable ground-floor destinations |
 | Demon stall diagnostics | `Source/SavingChild/HouseDemon.cpp` | `HouseDemon.DebugStalls 1` logs movement context and recovery attempts. Set `0` to turn logging off |
+| Intensity director | `Source/SavingChild/HouseDemonBehavior.cpp` | `HouseDemon.Intensity` selects tiers 1–4. `HouseDemon.DebugBehavior` logs decisions and menace, both set in the console |
+| Hearing | `Source/SavingChild/SavingChild.cpp` and `Source/SavingChild/HouseDemonBehavior.cpp` | First thrown-pickup landing broadcasts a location and timestamp. The listener never receives the thrower's location |
+| Predator tricks | `Source/SavingChild/HouseDemonTricks.cpp` and `Source/SavingChild/SavingChild.cpp` | Physical routes, observed-door evidence, hidden item placement, existing light toggles, and cue hooks. Enable `MovableByDemon` on optional pickups only and `SafeToCloseForTrick` on doors with an alternate usable route |
+| Predator locomotion | `Source/SavingChild/HouseDemon.cpp/.h` | Non-chase turn rate defaults to 120 degrees/s. Walk variation defaults to ±15% over six seconds and scales the existing walk cache to match movement |
+| Door traversal | `Source/SavingChild/HouseDemon.cpp/.h` and `Source/SavingChild/SavingChild.cpp/.h` | Route and sight-door checks, editable 0.25 s open delay, swing clearance, timeout, and `OnOpeningStarted` sound hook. Open crossings use the doorway geometry from the closed panel pose. The moving panel keeps physical collision and is excluded from nav generation |
 | Pickup bounce | `Source/SavingChild/HouseDemon.cpp`, `Source/SavingChild/SavingChild.cpp` and `Config/DefaultEngine.ini` | Dedicated demon collider and matching drop response. Player capsule remains clear of dropped items |
 | Version | [DefaultGame.ini](Config/DefaultGame.ini) | Unreal project version and map packaging |
 | Prototype level | `Content/Maps/PrototypeHouse.umap` | Furnished test house, porch spawn, lighting, doors and item placements |
@@ -57,12 +68,28 @@ flowchart TD
 | Graphics | `Source/SavingChild/SavingChildGraphics.cpp` | Graphics page, quality presets, applied settings persistence and renderer controls |
 | Water bottle | `SourceAssets/WaterBottle.glb` and `Content/Pickups/WaterBottle/` | Prepared source mesh and imported Unreal assets |
 
+## Exterior navigation for the replacement house
+
+- Cover the interior, entrances, thresholds, porch, stairs or ramps, and intended yard or driveway with navigation bounds for `HouseWalker`. Verify complete routes both ways across each entrance and back to the indoor patrol destinations.
+- Export real walkable terrain where suitable. Where the exterior geometry needs simplification, add a separate navigation-only ground proxy aligned to real collision. Keep the house shell collision intact and preserve clearance for the demon capsule. A proxy cannot replace physical support.
+- Collision-checked steering helps at short navigation gaps. Connected exterior navigation is needed for reliable routes around larger obstacles.
+
 ## Version history
 
 The original project used version 0.1.0. Versions 0.2.0 through 0.4.0 label earlier milestones retrospectively.
 
 | Version | Changes | Verification |
 | --- | --- | --- |
+| **0.14.1** | Added adjustable non-chase turning and smooth walk pace with synchronized cache playback. Kept the chase gait and timings at baseline. New gesture clips remain pending the upper-body cloth bake and visual review. | UE 5.4 editor build passed. Non-chase pace and gait handoff await playtests. |
+| **0.14.0** | Added cooldown-limited witnessed-door tricks, optional hidden pickup relocation, existing room-light toggles, fake chase routes, and Blueprint cue and bell hooks. Capture restores the selected item at its recorded origin. | UE 5.4 editor build passed. Door, pickup, light, feint, bell and capture regression playtests pending. |
+| **0.13.2** | Extended lost-sight investigation with tiered local search points and cover checks inferred from route obstructions. Existing door rules apply to the search path, and every tier can still be fooled. | UE 5.4 editor build passed. Lost-sight, hidden-player and routed door playtests pending. |
+| **0.13.1** | A tossed pickup reports its first landing on a walkable-facing surface. The demon can follow the impact or search nearby navigation points according to the intensity tier. | UE 5.4 editor build passed. Hidden-player throws and pickup bounce regression playtests pending. |
+| **0.13.0** | Added four editable intensity profiles, console selection, decision logging and a menace director that can take a reachable walking retreat. | UE 5.4 editor build passed. Tier behavior and breather playtests pending. |
+| **0.12.4** | Local route probes clear a step at the higher floor height before settling onto the lower floor. This avoids treating the supporting edge of a short step as a wall while preserving floor and capsule checks. | UE 5.4 editor build passed. Offline source-mesh samples measured a roughly 5 cm porch lip. Pursuit across it in both directions and around the posts awaits playtesting. |
+| **0.12.3** | Commits to a continuous crossing at an open doorway, including after a panel opens. Checks floor support on approach, bypasses normal route replanning until past the threshold, and retains capsule collision and a fallback for a blocked crossing. | UE 5.4 editor build and static timing, tuning and scope checks passed. Game-room doorway traversal, close-and-reopen handling and obstruction fallback await playtests. |
+| **0.12.2** | Preserved momentum during chase route handoffs and continued usable movement toward the last sighting during brief occlusion. Kept valid active routes when replacements fail, added a short collision-checked advance when longer probes fail, and replaced the forced chase recovery pause with a one-shot 0.05 s movement retry. | UE 5.4 editor build and static tuning and scope checks passed. Game-room doorway, chase continuity, and blocked-route behavior await playtests. |
+| **0.12.1** | During visible pursuit, recovery prefers a collision-checked step that reopens the approach or moves toward the sighted target. Existing navigation and escape steps remain available if no safe approach exists. Documented exterior navigation setup for the replacement house. | UE 5.4 editor build and static tuning and file-scope checks passed. Porch crossing, exterior pursuit and return to patrol await playtests. |
+| **0.12.0** | Added door opening for patrol, chase and investigation. The demon responds to doors blocking its route or interrupting sight, stops outside the opening sweep, sends an idempotent request, and resumes or replans after a bounded wait. | UE 5.4 editor build and static tuning and scope checks passed. Opening, re-closing, doorway connectivity, pawn clearance and off-route door behavior await playtests. |
 | **0.11.2** | Dropped pickups bounce off a dedicated demon capsule. The release sweep and final overlap check protect close throws. Pickups still ignore Pawn and remain collectible. | UE 5.4 editor build and static collision checks passed. Bounce, tight release and re-collection playtests pending. |
 | **0.11.1** | Distinguished route arrivals, partial completions, aborts and failures. Added goal-based progress, floor checks on both detour legs and local recovery for failed patrols. Sight stays active during recovery. | UE 5.4 editor build passed. Doorway, furniture, lost-sight and patrol recovery playtests pending. |
 | **0.11.0** | Added the off-by-default `HouseDemon.DebugStalls` console variable. Logs destination, mode, path outcome, latest blocking actor and floor sample, last progress time and recovery count. | UE 5.4 editor build passed. In-game stall log and toggle check pending. |

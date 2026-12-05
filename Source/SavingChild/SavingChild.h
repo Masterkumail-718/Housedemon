@@ -35,6 +35,15 @@ struct FHouseInventoryItem
     UPROPERTY()
     FTransform MeshTransform = FTransform::Identity;
 
+    UPROPERTY()
+    FTransform Origin = FTransform::Identity;
+
+    UPROPERTY()
+    bool bMovableByDemon = false;
+
+    UPROPERTY()
+    bool bHasOrigin = false;
+
     bool IsOccupied() const { return !Name.IsEmpty(); }
 };
 
@@ -47,9 +56,25 @@ public:
     AHouseDoor();
     void Tick(float DeltaSeconds) override;
     void Toggle();
+    void ToggleByPlayer();
+    void RequestOpen();
+    void RequestTrickClose();
+    bool CanTrickClose() const { return bSafeToCloseForTrick; }
+    double GetLastPlayerCloseTime() const { return LastPlayerCloseTime; }
+    bool IsOpenRequested() const { return bWantsOpen; }
+    bool IsFullyOpen() const { return FMath::IsNearlyEqual(MotionAlpha, 1.f); }
+    bool OpeningSweepTouches(const FVector& Center, float Radius, float HalfHeight) const;
+    FVector GetPanelCenter() const;
+    bool GetDoorway(FVector& Center, FVector& WidthAxis, double& HalfWidth) const;
     FString GetPrompt() const;
 
+protected:
+    UFUNCTION(BlueprintImplementableEvent, Category = "Door")
+    void OnOpeningStarted();
+
 private:
+    void SetOpenRequested(bool bOpen);
+    FTransform GetPanelTransform(float Alpha) const;
     UPROPERTY(VisibleAnywhere)
     TObjectPtr<UStaticMeshComponent> DoorMesh;
 
@@ -65,6 +90,9 @@ private:
     UPROPERTY(EditAnywhere, Category = "Door")
     float CollisionYaw = 0.0f;
 
+    UPROPERTY(EditAnywhere, Category="Door|Demon", meta=(ToolTip="Enable only if an alternate player route stays available."))
+    bool bSafeToCloseForTrick = false;
+
     void BeginPlay() override;
 
     UPROPERTY(VisibleAnywhere)
@@ -73,7 +101,11 @@ private:
     FQuat ClosedRotation = FQuat::Identity;
     float MotionAlpha = 0.0f;
     bool bWantsOpen = false;
+    bool bOpeningStarted = false;
+    double LastPlayerCloseTime = -1.;
 };
+
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FHousePickupLanded, const UWorld*, const FVector&, double);
 
 UCLASS()
 class AHousePickup : public AActor
@@ -82,12 +114,29 @@ class AHousePickup : public AActor
 
 public:
     AHousePickup();
+    static FHousePickupLanded OnThrownPickupLanded;
     const FString& GetItemName() const { return ItemName; }
     FHouseInventoryItem ToInventoryItem() const;
+    void ApplyInventoryItem(const FHouseInventoryItem& Item);
+    bool CanBeMovedByDemon() const;
+    bool FindTrickPlacement(const FVector& Floor, FVector& OutLocation) const;
+    void BeginTrickCarry();
+    void EndTrickCarry(const TOptional<FVector>& Destination);
     void StartDroppedPhysics(const FHouseInventoryItem& Item, const FTransform& BodyTransform,
         const FVector& HalfExtent, const FVector& LaunchVelocity);
 
 private:
+    void BeginPlay() override;
+    UPROPERTY(EditAnywhere, Category="Inventory|Demon")
+    bool bMovableByDemon = false;
+    FTransform ItemOrigin = FTransform::Identity;
+    bool bHasOrigin = false;
+    bool bTrickCarried = false;
+    bool bWasSimulating = false;
+    UFUNCTION()
+    void OnDroppedBodyHit(UPrimitiveComponent* Body, AActor* OtherActor,
+        UPrimitiveComponent* OtherComponent, FVector NormalImpulse, const FHitResult& Hit);
+    bool bReportedLanding = false;
     UPROPERTY(VisibleAnywhere)
     TObjectPtr<UStaticMeshComponent> ItemMesh;
 
@@ -136,6 +185,7 @@ private:
     void MoveRight(float Value);
     void Interact();
     void DropSelectedItem();
+    void ReturnSelectedItemToOrigin();
     void SelectInventorySlot(int32 Slot);
     void UpdateHeldItem(float DeltaSeconds);
     void ToggleFlashlight();

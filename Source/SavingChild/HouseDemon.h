@@ -7,8 +7,43 @@
 
 class UGeometryCacheComponent;
 class ASavingChildCharacter;
+class AHouseDoor;
 class AAIController;
+class AHousePickup;
 struct FPathFollowingResult;
+
+USTRUCT(BlueprintType)
+struct FHouseDemonIntensityTier
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, Category="Intensity", meta=(ClampMin="0", Units="s"))
+    float DoorOpenDelay = .25f;
+
+    UPROPERTY(EditAnywhere, Category="Intensity", meta=(ClampMin=".01", ClampMax="1"))
+    float NoiseFooledChance = .8f;
+
+    UPROPERTY(EditAnywhere, Category="Intensity", meta=(ClampMin="1", ClampMax="8"))
+    int32 SearchPointCount = 1;
+
+    UPROPERTY(EditAnywhere, Category="Intensity", meta=(ClampMin="0", ClampMax="1"))
+    float CueProbability = .9f;
+
+    UPROPERTY(EditAnywhere, Category="Intensity", meta=(ClampMin="1", Units="s"))
+    float TrickCooldown = 60.f;
+
+    UPROPERTY(EditAnywhere, Category="Intensity")
+    bool bDoorTrick = true;
+
+    UPROPERTY(EditAnywhere, Category="Intensity")
+    bool bItemTrick = false;
+
+    UPROPERTY(EditAnywhere, Category="Intensity")
+    bool bLightTrick = false;
+
+    UPROPERTY(EditAnywhere, Category="Intensity")
+    bool bFakeChase = false;
+};
 
 UCLASS()
 class AHouseDemon : public ACharacter
@@ -25,10 +60,102 @@ public:
 
 protected:
     void BeginPlay() override;
+    void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     void MoveBlockedBy(const FHitResult& Impact) override;
+    UFUNCTION(BlueprintImplementableEvent, Category="Demon|Cues")
+    void OnPredatorCue(FName Cue);
+    UFUNCTION(BlueprintImplementableEvent, Category="Demon|Cues")
+    void OnBellAudibilityChanged(bool bAudible);
 
 private:
-    bool SeesPlayer(const APawn& Player) const;
+    enum class EPredatorTrick : uint8 { None, OpenDoor, CloseDoor, MovePickup, ToggleLight, Feint, CutAhead };
+    void ObserveDoorEvidence(const APawn& Player, double Now);
+    bool UpdateTricks(AAIController& AI, const APawn* Player, bool bVisible, bool bProtected, double Now);
+    bool StartTrick(AAIController& AI, EPredatorTrick Kind, AActor* Target, const FVector& Hint, double Now);
+    void CancelTrick(AAIController& AI);
+    void UpdateBell(bool bHunting, double Now);
+    bool IsVisibleToPlayer(const APawn& Player, const FVector& Point, const AActor* Target = nullptr) const;
+    EPredatorTrick Trick = EPredatorTrick::None;
+    TWeakObjectPtr<AActor> TrickActor;
+    TWeakObjectPtr<AHousePickup> CarriedPickup;
+    TWeakObjectPtr<AHouseDoor> ObservedDoor;
+    TOptional<FVector> PreviousSighting;
+    FVector ObservedHeading = FVector::ZeroVector;
+    double PreviousSightingAt = 0.;
+    double NextDoorObservation = 0.;
+    double DoorObservedAt = -1.;
+    double ProcessedDoorClose = -1.;
+    double NextTrickCheck = 0.;
+    double NextTrickAt = 0.;
+    double TrickExpires = 0.;
+    double TrickSafeAfter = 0.;
+    double NextBellRoll = 0.;
+    bool bObservedDoorClosed = false;
+    bool bBellAudible = false;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Movement", meta=(ClampMin="1", ClampMax="200", Units="deg/s"))
+    float NonChaseTurnRate = 120.f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Movement", meta=(ClampMin="0", ClampMax=".25"))
+    float NonChasePaceVariation = .15f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Movement", meta=(ClampMin="1", Units="s"))
+    float NonChasePacePeriod = 6.f;
+
+    bool bUsingRunGait = false;
+    float WalkPace = 1.f;
+    void UpdateBodyMovement(float DeltaSeconds);
+    UPROPERTY(EditAnywhere, Category="Demon|Intensity")
+    TArray<FHouseDemonIntensityTier> IntensityTiers;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Intensity", meta=(ClampMin="1", Units="cm"))
+    float MenaceRadius = 900.f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Intensity", meta=(ClampMin="0", ClampMax="1"))
+    float MenaceVisibleRate = .13f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Intensity", meta=(ClampMin="0", ClampMax="1"))
+    float MenaceNearbyRate = .035f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Intensity", meta=(ClampMin="0", ClampMax="1"))
+    float MenaceDecayRate = .10f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Intensity", meta=(ClampMin="0", Units="s"))
+    float MenaceBreatherDuration = 4.f;
+
+    const FHouseDemonIntensityTier& GetIntensityTier() const;
+    void InitializeIntensity();
+    float GetTierDoorDelay() const;
+    void LogBehavior(const TCHAR* Decision) const;
+    bool UpdateMenace(AAIController& AI, bool bVisible, bool bNearby, bool bProtected, double Now);
+    float Menace = 0.f;
+    double MenaceSampleTime = 0.;
+    double NextBreatherAttempt = 0.;
+    double BreatherTravelEnds = 0.;
+    double BreatherEnds = 0.;
+    bool bHasSighting = false;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Hearing", meta=(ClampMin="1", Units="cm"))
+    float LandingHearingRadius = 900.f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Hearing", meta=(ClampMin="1", Units="cm"))
+    float ImpactSearchRadius = 360.f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Search", meta=(ClampMin="1", Units="cm"))
+    float LostSightSearchRadius = 500.f;
+
+    void HearLanding(const UWorld* World, const FVector& Location, double Time);
+    void ConsiderLanding(AAIController& AI, double Now, bool bProtected);
+    void BuildSearchPoints(const FVector& Origin, int32 Count, float Radius, bool bCheckCover = false);
+    void PlanLostSightSearch();
+    bool NextEvidencePoint(AAIController& AI, double Now);
+    FVector GetInvestigationGoal() const { return EvidenceGoal.IsSet() ? EvidenceGoal.GetValue() : LastSeen; }
+    TOptional<FVector> HeardLanding;
+    double HeardLandingTime = 0.;
+    TOptional<FVector> EvidenceGoal;
+    TArray<FVector> EvidencePoints;
+
+    bool SeesPlayer(const APawn& Player, AHouseDoor*& OccludingDoor) const;
     void UpdateDestination();
     bool TryCapture(ASavingChildCharacter& Player);
     enum class EMoveOutcome : uint8 { None, Moving, Arrived, Partial, Aborted, Failed };
@@ -62,6 +189,31 @@ private:
     UPROPERTY(EditInstanceOnly, Category="Demon|Patrol")
     TArray<FVector> RoomLocations;
 
+    UPROPERTY(EditAnywhere, Category="Demon|Doors", meta=(ClampMin="0", Units="s"))
+    float DoorOpenDelay = .25f;
+
+    AHouseDoor* FindBlockingDoor(const FVector& RouteTarget, const APawn* Player, FHitResult& Hit) const;
+    bool UpdateDoorTraversal(AAIController& AI, const APawn* Player, double Now);
+    bool TryOpenDoorway(AAIController& AI, AHouseDoor& Door, const FVector& Goal, double Now,
+        const TOptional<FVector>& PatrolGoal, bool bJustOpened = false);
+    void ClearDoorWait();
+    TWeakObjectPtr<AHouseDoor> SightDoor;
+    TWeakObjectPtr<AHouseDoor> WaitingDoor;
+    TWeakObjectPtr<AHouseDoor> DeferredDoor;
+    TWeakObjectPtr<AHouseDoor> CrossingDoor;
+    TWeakObjectPtr<AHouseDoor> RecentCrossingDoor;
+    TOptional<FVector> CrossingExit;
+    TOptional<FVector> CrossingPatrolGoal;
+    FVector DoorApproach = FVector::ZeroVector;
+    FVector DoorContact = FVector::ZeroVector;
+    FVector DoorChaseGoal = FVector::ZeroVector;
+    TOptional<FVector> PausedPatrolGoal;
+    TOptional<double> DoorOpenAt;
+    double DoorWaitExpires = 0.;
+    double DoorRetryAfter = 0.;
+    double CrossingRetryAfter = 0.;
+    bool bCrossingBlockedByPanel = false;
+
     FTimerHandle SightTimer;
     UPROPERTY()
     TObjectPtr<class UGeometryCache> SearchClip;
@@ -75,21 +227,26 @@ private:
     UPROPERTY()
     TObjectPtr<class UGeometryCache> RunClip;
     void SetRunning(bool bRun);
-    enum class ELocalMove : uint8 { None, Approach, Detour, Investigate, Recovery };
+    enum class ELocalMove : uint8 { None, Approach, Detour, Investigate, Recovery, DoorRetreat, DoorCrossing };
     bool HasWalkableRoute(const FVector& Start, const FVector& End,
         const AActor* IgnoredActor = nullptr, FVector* CheckedEnd = nullptr);
     bool TryDetour(AAIController& AI, const FVector& ApproachGoal, const AActor* IgnoredActor);
     void SetLocalMove(AAIController& AI, const FVector& Target, ELocalMove Mode, double Expires = 0.);
     void ClearLocalMove();
     bool IsRecovering() const { return LocalMode == ELocalMove::Recovery; }
+    void AbortRouteKeepingVelocity(AAIController& AI);
+    void QueueChaseRetry();
+    void RetryChaseRoute();
     void UpdateChase(AAIController& AI, const APawn& Player, double Now);
     void UpdateInvestigation(AAIController& AI, double Now);
     void UpdatePatrol(AAIController& AI, double Now);
     void ResetProgress();
     bool HasStalled(const AAIController& AI, const FVector& Goal);
-    void BeginRecovery(AAIController& AI, const TCHAR* Reason, const TCHAR* Mode, const FVector& Goal);
+    void BeginRecovery(AAIController& AI, const TCHAR* Reason, const TCHAR* Mode, const FVector& Goal,
+        const APawn* PursuedPlayer = nullptr);
 
     TOptional<FVector> LocalTarget;
+    FVector LocalDirection = FVector::ZeroVector;
     ELocalMove LocalMode = ELocalMove::None;
     double LocalMoveExpires = 0.;
     FAIRequestID ProgressRouteID = FAIRequestID::InvalidRequest;
@@ -98,7 +255,8 @@ private:
     double BestLocalRemaining = TNumericLimits<double>::Max();
     double LastProgressTime = 0.;
     double NextRouteAttempt = 0.;
-    double RetryDirectAfter = 0.;
+    FTimerHandle ChaseRetryTimer;
+    bool bInChaseRetry = false;
     int32 InvestigationRetries = 0;
     float SteeringSide = 1.f;
     FVector LastSeen = FVector::ZeroVector;

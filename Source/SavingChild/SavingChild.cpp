@@ -61,12 +61,15 @@ AHouseDoor::AHouseDoor()
     DoorCollision->SetupAttachment(RootComponent);
     DoorCollision->SetCollisionProfileName(TEXT("BlockAllDynamic"));
     DoorCollision->SetGenerateOverlapEvents(false);
+    // AI plans across the threshold and negotiates the movable panel at runtime.
+    DoorCollision->SetCanEverAffectNavigation(false);
 }
 
 void AHouseDoor::BeginPlay()
 {
     Super::BeginPlay();
     ClosedRotation = RootComponent->GetRelativeRotation().Quaternion();
+    DoorCollision->SetCanEverAffectNavigation(false);
 
     if (const UStaticMesh* Mesh = DoorMesh->GetStaticMesh())
     {
@@ -93,8 +96,80 @@ void AHouseDoor::BeginPlay()
 
 void AHouseDoor::Toggle()
 {
-    bWantsOpen = !bWantsOpen;
+    SetOpenRequested(!bWantsOpen);
+}
+
+void AHouseDoor::ToggleByPlayer()
+{
+    if (bWantsOpen) LastPlayerCloseTime = GetWorld()->GetTimeSeconds();
+    Toggle();
+}
+
+void AHouseDoor::RequestTrickClose()
+{
+    if (bSafeToCloseForTrick) SetOpenRequested(false);
+}
+
+void AHouseDoor::RequestOpen()
+{
+    SetOpenRequested(true);
+}
+
+void AHouseDoor::SetOpenRequested(bool bOpen)
+{
+    if (bWantsOpen == bOpen) return;
+    bWantsOpen = bOpen;
+    bOpeningStarted = false;
     SetActorTickEnabled(true);
+}
+
+FVector AHouseDoor::GetPanelCenter() const
+{
+    return DoorCollision->GetComponentLocation();
+}
+
+bool AHouseDoor::GetDoorway(FVector& Center, FVector& WidthAxis, double& HalfWidth) const
+{
+    if (DoorCollision->GetCollisionEnabled() == ECollisionEnabled::NoCollision) return false;
+    const FTransform ClosedPanel = GetPanelTransform(0.f);
+    const FVector Extent = DoorCollision->GetScaledBoxExtent();
+    const bool bWidthAlongX = Extent.X >= Extent.Y;
+    Center = ClosedPanel.GetLocation();
+    WidthAxis = ClosedPanel.GetUnitAxis(bWidthAlongX ? EAxis::X : EAxis::Y).GetSafeNormal2D();
+    HalfWidth = bWidthAlongX ? Extent.X : Extent.Y;
+    return !WidthAxis.IsNearlyZero();
+}
+
+FTransform AHouseDoor::GetPanelTransform(float Alpha) const
+{
+    const FQuat Open = ClosedRotation * OpenOffset.Quaternion();
+    FTransform Hinge(FQuat::Slerp(ClosedRotation, Open, Alpha), RootComponent->GetRelativeLocation(),
+        RootComponent->GetRelativeScale3D());
+    if (const USceneComponent* Parent = RootComponent->GetAttachParent())
+    {
+        Hinge = Hinge * Parent->GetComponentTransform();
+    }
+    return DoorCollision->GetRelativeTransform() * Hinge;
+}
+
+bool AHouseDoor::OpeningSweepTouches(const FVector& Center, float Radius, float HalfHeight) const
+{
+    if (DoorCollision->GetCollisionEnabled() == ECollisionEnabled::NoCollision) return false;
+
+    const FVector Extent = DoorCollision->GetScaledBoxExtent();
+    constexpr int32 Samples = 32;
+    const double SwingRadius = FVector::Dist(GetActorLocation(), GetPanelCenter()) + Extent.Size();
+    // Pad each sample by the maximum travel between samples.
+    const double Padding = SwingRadius * ClosedRotation.AngularDistance(ClosedRotation * OpenOffset.Quaternion()) / Samples;
+    const FVector Clearance = FVector(Radius, Radius, HalfHeight) + FVector(Padding);
+    for (int32 Index = 0; Index <= Samples; ++Index)
+    {
+        const FTransform Panel = GetPanelTransform(FMath::Lerp(MotionAlpha, 1.f, float(Index) / Samples));
+        const FTransform RigidPanel(Panel.GetRotation(), Panel.GetLocation());
+        const FBox Bounds = FBox(-Extent, Extent).TransformBy(RigidPanel);
+        if (Bounds.ExpandBy(Clearance).IsInsideOrOn(Center)) return true;
+    }
+    return false;
 }
 
 FString AHouseDoor::GetPrompt() const
@@ -107,7 +182,6 @@ void AHouseDoor::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
 
     const float Target = bWantsOpen ? 1.0f : 0.0f;
-    const FQuat Open = ClosedRotation * OpenOffset.Quaternion();
     const FCollisionObjectQueryParams PawnOnly(ECC_Pawn);
     const FCollisionQueryParams Query(SCENE_QUERY_STAT(DoorClearance), false, this);
     // Check small arcs so a slow frame cannot move the panel through a player.
@@ -121,22 +195,23 @@ void AHouseDoor::Tick(float DeltaSeconds)
         }
         const float Step = FMath::Min(Remaining, 0.035f);
         const float Next = FMath::FInterpConstantTo(MotionAlpha, Target, Step, 1.0f);
-        const FQuat Proposed = FQuat::Slerp(ClosedRotation, Open, Next);
-        FTransform Hinge(Proposed, RootComponent->GetRelativeLocation(),
-            RootComponent->GetRelativeScale3D());
-        if (const USceneComponent* Parent = RootComponent->GetAttachParent())
-        {
-            Hinge = Hinge * Parent->GetComponentTransform();
-        }
-        const FTransform Box = DoorCollision->GetRelativeTransform() * Hinge;
+        const FTransform Box = GetPanelTransform(Next);
         if (GetWorld()->OverlapAnyTestByObjectType(Box.GetLocation(), Box.GetRotation(), PawnOnly,
                 FCollisionShape::MakeBox(DoorCollision->GetScaledBoxExtent()), Query))
         {
             return;
         }
 
-        RootComponent->SetRelativeRotation(Proposed);
+        const FQuat Open = ClosedRotation * OpenOffset.Quaternion();
+        RootComponent->SetRelativeRotation(FQuat::Slerp(ClosedRotation, Open, Next));
+        const bool bStartedOpening = !bOpeningStarted && Next > MotionAlpha;
         MotionAlpha = Next;
+        if (bStartedOpening)
+        {
+            bOpeningStarted = true;
+            OnOpeningStarted();
+            if (!bWantsOpen || IsActorBeingDestroyed()) return;
+        }
         Remaining -= Step;
     }
 }
@@ -165,21 +240,96 @@ AHousePickup::AHousePickup()
     Marker->SetCastShadows(false);
 }
 
+FHousePickupLanded AHousePickup::OnThrownPickupLanded;
+
+void AHousePickup::BeginPlay()
+{
+    Super::BeginPlay();
+    ItemOrigin = GetActorTransform();
+    bHasOrigin = true;
+}
+
+void AHousePickup::OnDroppedBodyHit(UPrimitiveComponent* Body, AActor* OtherActor,
+    UPrimitiveComponent* OtherComponent, FVector NormalImpulse, const FHitResult& Hit)
+{
+    if (bReportedLanding || !OtherComponent || Hit.ImpactNormal.Z < .65f) return;
+    const auto Type = OtherComponent->GetCollisionObjectType();
+    if (Type != ECC_WorldStatic && Type != ECC_WorldDynamic) return;
+    bReportedLanding = true;
+    Body->SetNotifyRigidBodyCollision(false);
+    OnThrownPickupLanded.Broadcast(GetWorld(), Hit.ImpactPoint, GetWorld()->GetTimeSeconds());
+}
+
 FHouseInventoryItem AHousePickup::ToInventoryItem() const
 {
     FHouseInventoryItem Item;
     Item.Name = ItemName;
     Item.Mesh = ItemMesh->GetStaticMesh();
     Item.MeshTransform = ItemMesh->GetRelativeTransform();
+    Item.Origin = ItemOrigin;
+    Item.bHasOrigin = bHasOrigin;
+    Item.bMovableByDemon = bMovableByDemon;
     return Item;
+}
+
+void AHousePickup::ApplyInventoryItem(const FHouseInventoryItem& Item)
+{
+    ItemName = Item.Name;
+    ItemMesh->SetStaticMesh(Item.Mesh);
+    ItemMesh->SetRelativeTransform(Item.MeshTransform);
+    ItemOrigin = Item.Origin;
+    bHasOrigin = Item.bHasOrigin;
+    bMovableByDemon = Item.bMovableByDemon;
+}
+
+bool AHousePickup::CanBeMovedByDemon() const
+{
+    return bMovableByDemon && bHasOrigin && !bTrickCarried && GetVelocity().SizeSquared() < FMath::Square(10.f);
+}
+
+bool AHousePickup::FindTrickPlacement(const FVector& Floor, FVector& OutLocation) const
+{
+    const FBoxSphereBounds Bounds = ItemMesh->Bounds;
+    const FVector Extent = Bounds.BoxExtent.ComponentMax(FVector(1.));
+    const FVector Offset = Bounds.Origin - GetActorLocation();
+    OutLocation = Floor + FVector(0, 0, Extent.Z - Offset.Z + 2.);
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(DemonItemPlacement), false, this);
+    return !GetWorld()->OverlapBlockingTestByChannel(OutLocation + Offset, FQuat::Identity, ECC_PhysicsBody,
+        FCollisionShape::MakeBox(Extent), Query);
+}
+
+void AHousePickup::BeginTrickCarry()
+{
+    if (!CanBeMovedByDemon()) return;
+    bTrickCarried = true;
+    if (auto* Body = Cast<UPrimitiveComponent>(GetRootComponent()))
+    {
+        bWasSimulating = Body->IsSimulatingPhysics();
+        if (bWasSimulating) Body->SetSimulatePhysics(false);
+    }
+    SetActorHiddenInGame(true);
+    SetActorEnableCollision(false);
+}
+
+void AHousePickup::EndTrickCarry(const TOptional<FVector>& Destination)
+{
+    if (!bTrickCarried) return;
+    if (Destination.IsSet()) SetActorLocation(Destination.GetValue());
+    SetActorHiddenInGame(false);
+    SetActorEnableCollision(true);
+    if (auto* Body = Cast<UPrimitiveComponent>(GetRootComponent()); Body && bWasSimulating)
+    {
+        bReportedLanding = true;
+        Body->SetNotifyRigidBodyCollision(false);
+        Body->SetSimulatePhysics(true);
+    }
+    bTrickCarried = false;
 }
 
 void AHousePickup::StartDroppedPhysics(const FHouseInventoryItem& Item, const FTransform& BodyTransform,
     const FVector& HalfExtent, const FVector& LaunchVelocity)
 {
-    ItemName = Item.Name;
-    ItemMesh->SetStaticMesh(Item.Mesh);
-    ItemMesh->SetRelativeTransform(Item.MeshTransform);
+    ApplyInventoryItem(Item);
     ItemFocus->SetSphereRadius(FMath::Max(13.0, HalfExtent.GetMax()));
 
     // Placed pickups stay fixed. A dropped pickup gets a box body independent of its render mesh.
@@ -195,6 +345,8 @@ void AHousePickup::StartDroppedPhysics(const FHouseInventoryItem& Item, const FT
     Body->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
     Body->SetGenerateOverlapEvents(false);
     Body->BodyInstance.bUseCCD = true;
+    Body->OnComponentHit.AddDynamic(this, &AHousePickup::OnDroppedBodyHit);
+    Body->SetNotifyRigidBodyCollision(true);
     Body->SetWorldTransform(BodyTransform);
     Body->RegisterComponent();
     SetRootComponent(Body);
@@ -393,6 +545,7 @@ bool ASavingChildCharacter::BeginCapture(UGeometryCacheComponent* DemonMesh, con
         return false;
 
     bBeingCaptured = true;
+    ReturnSelectedItemToOrigin();
     bSprintToggled = false;
     StopJumping();
     GetCharacterMovement()->DisableMovement();
@@ -512,7 +665,7 @@ void ASavingChildCharacter::Interact()
     AActor* Focus = TraceFocus();
     if (AHouseDoor* Door = Cast<AHouseDoor>(Focus))
     {
-        Door->Toggle();
+        Door->ToggleByPlayer();
         return;
     }
 
@@ -549,6 +702,19 @@ bool ASavingChildCharacter::HasFreeInventorySlot() const
 void ASavingChildCharacter::SelectInventorySlot(int32 Slot)
 {
     SelectedSlot = Slot;
+}
+
+void ASavingChildCharacter::ReturnSelectedItemToOrigin()
+{
+    FHouseInventoryItem& Item = Inventory[SelectedSlot];
+    if (!Item.IsOccupied() || !Item.bHasOrigin) return;
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    if (auto* Restored = GetWorld()->SpawnActor<AHousePickup>(AHousePickup::StaticClass(), Item.Origin, Params))
+    {
+        Restored->ApplyInventoryItem(Item);
+        Item = FHouseInventoryItem();
+    }
 }
 
 void ASavingChildCharacter::DropSelectedItem()
