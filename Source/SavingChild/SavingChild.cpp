@@ -1,4 +1,5 @@
 #include "SavingChild.h"
+#include "HouseDemonAwareness.h"
 
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
@@ -103,6 +104,7 @@ void AHouseDoor::ToggleByPlayer()
 {
     if (bWantsOpen) LastPlayerCloseTime = GetWorld()->GetTimeSeconds();
     Toggle();
+    FHouseNoiseSystem::Emit(*this, EHouseNoise::Door, GetPanelCenter());
 }
 
 void AHouseDoor::RequestTrickClose()
@@ -240,8 +242,6 @@ AHousePickup::AHousePickup()
     Marker->SetCastShadows(false);
 }
 
-FHousePickupLanded AHousePickup::OnThrownPickupLanded;
-
 void AHousePickup::BeginPlay()
 {
     Super::BeginPlay();
@@ -257,7 +257,7 @@ void AHousePickup::OnDroppedBodyHit(UPrimitiveComponent* Body, AActor* OtherActo
     if (Type != ECC_WorldStatic && Type != ECC_WorldDynamic) return;
     bReportedLanding = true;
     Body->SetNotifyRigidBodyCollision(false);
-    OnThrownPickupLanded.Broadcast(GetWorld(), Hit.ImpactPoint, GetWorld()->GetTimeSeconds());
+    FHouseNoiseSystem::Emit(*this, EHouseNoise::Landing, Hit.ImpactPoint);
 }
 
 FHouseInventoryItem AHousePickup::ToInventoryItem() const
@@ -474,6 +474,26 @@ void ASavingChildCharacter::Tick(float DeltaSeconds)
         bIsProne ? 13.f : bIsCrouched ? CrouchedEyeOffset : StandingEyeOffset, DeltaSeconds, 18.0f);
     Camera->SetRelativeLocation(EyeOffset);
     UpdateHeldItem(DeltaSeconds);
+    UpdateFootsteps(DeltaSeconds);
+}
+
+void ASavingChildCharacter::UpdateFootsteps(float DeltaSeconds)
+{
+    const double Speed = GetVelocity().Size2D();
+    if (IsCaptureProtected() || !GetCharacterMovement()->IsMovingOnGround() || Speed < 25.)
+    {
+        FootstepDistance = 0.f;
+        return;
+    }
+    const EHouseNoise Kind = bIsProne ? EHouseNoise::Prone : bIsCrouched ? EHouseNoise::Crouch :
+        Speed > WalkSpeed + 25.f ? EHouseNoise::Sprint : EHouseNoise::Walk;
+    const float Stride = bIsProne ? 35.f : bIsCrouched ? 50.f : Kind == EHouseNoise::Sprint ? 105.f : 75.f;
+    FootstepDistance += float(Speed * DeltaSeconds);
+    if (FootstepDistance >= Stride)
+    {
+        FootstepDistance = FMath::Fmod(FootstepDistance, Stride);
+        FHouseNoiseSystem::Emit(*this, Kind, GetNavAgentLocation());
+    }
 }
 
 void ASavingChildCharacter::ToggleCrouch()

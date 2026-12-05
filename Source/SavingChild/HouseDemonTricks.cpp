@@ -1,6 +1,7 @@
 #include "HouseDemon.h"
 
 #include "AIController.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/LightComponent.h"
 #include "Engine/HitResult.h"
 #include "Engine/PointLight.h"
@@ -83,19 +84,126 @@ bool AHouseDemon::IsVisibleToPlayer(const APawn& Player, const FVector& Point, c
     return !GetWorld()->LineTraceTestByChannel(Eye, Point, ECC_Visibility, Query);
 }
 
-bool AHouseDemon::StartTrick(AAIController& AI, EPredatorTrick Kind, AActor* Target, const FVector& Hint, double Now)
+bool AHouseDemon::CanToy(double Now) const
+{
+    return !bAwarenessVisible && !bChasing && DetectionMeter < .5f && Now >= TrickSafeAfter;
+}
+
+bool AHouseDemon::HasToySequenceBudget(double Now)
+{
+    if (ToySequenceEnds > 0.)
+    {
+        if (Now < ToySequenceEnds) return false;
+        ToySequenceEnds = 0.;
+        ToyActionsInSequence = 0;
+    }
+    return true;
+}
+
+void AHouseDemon::RecordToyAction(double Now)
+{
+    if (++ToyActionsInSequence >= FMath::Max(1, MaxToyActionsInSequence))
+        ToySequenceEnds = Now + FMath::Max(1.f, GetIntensityTier().ToySequenceCooldown);
+    if (IsAwarenessDebugEnabled())
+        LogAwareness(*FString::Printf(TEXT("toy sequence count=%d cooldown_ends=%.2f"),
+            ToyActionsInSequence, ToySequenceEnds));
+}
+
+void AHouseDemon::CancelPacing(AAIController& AI, const TCHAR* Reason)
+{
+    if (Trick == EPredatorTrick::None && BreatherTravelEnds <= 0. && BreatherEnds <= 0. && !bToySpot) return;
+    if (Trick != EPredatorTrick::None || BreatherTravelEnds > 0.) CancelTrick(AI);
+    if (bToySpot)
+    {
+        ClearSpot();
+        SearchEnds = 0.;
+    }
+    BreatherEnds = 0.;
+    BreatherTravelEnds = 0.;
+    LogAwareness(*FString::Printf(TEXT("toy abort reason=%s"), Reason));
+}
+
+TOptional<FVector> AHouseDemon::GetToyArea(double Now) const
+{
+    TOptional<FVector> Evidence;
+    if (SearchOrigin.IsSet() && Now - SearchOriginTime <= ToyEvidenceLifetime && SearchOriginTime >= PreviousSightingAt)
+        Evidence = SearchOrigin;
+    else if (PreviousSighting.IsSet() && Now - PreviousSightingAt <= ToyEvidenceLifetime)
+        Evidence = LastSeen;
+    if (!Evidence.IsSet()) return {};
+    const FVector Point = Evidence.GetValue();
+    return FVector(FMath::GridSnap(Point.X, 200.), FMath::GridSnap(Point.Y, 200.), Point.Z);
+}
+
+bool AHouseDemon::TryWatchArea(AAIController& AI, const FVector& Area, double Now)
 {
     const auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+    if (!Nav) return false;
+    const FVector Feet = GetNavAgentLocation();
+    constexpr double StandOff = 450.;
+    if (FMath::FRand() < .5f)
+    {
+        for (AHouseDoor* Door : TActorRange<AHouseDoor>(GetWorld()))
+        {
+            FVector Center, Width;
+            double HalfWidth;
+            if (!Door->IsFullyOpen() || !Door->GetDoorway(Center, Width, HalfWidth) ||
+                FMath::Abs(Center.Z - Area.Z) > 180. ||
+                FVector::DistSquared2D(Center, Area) > FMath::Square(750.))
+                continue;
+            const FVector Normal = FVector::CrossProduct(FVector::UpVector, Width);
+            const double Side = FVector::DotProduct(Feet - Center, Normal) >= 0. ? 1. : -1.;
+            const double Jamb = HalfWidth + GetCapsuleComponent()->GetScaledCapsuleRadius() + 15.;
+            for (const double WidthSide : {-1., 1.})
+            {
+                FVector Hint = Center + Normal * Side * 100. + Width * WidthSide * Jamb;
+                Hint.Z = Area.Z;
+                FNavLocation Point;
+                if (Nav->ProjectPointToNavigation(Hint, Point, FVector(45, 45, 75)) &&
+                    FMath::Abs(FVector::DotProduct(Point.Location - Center, Width)) >= Jamb - 10. &&
+                    FVector::DistSquared2D(Point.Location, Area) >= FMath::Square(StandOff) &&
+                    StartTrick(AI, EPredatorTrick::WatchDoor, Door, Point.Location, Now))
+                    return true;
+            }
+        }
+    }
+
+    const float StartAngle = FMath::FRandRange(0.f, 360.f);
+    for (int32 Index = 0; Index < 4; ++Index)
+    {
+        const FVector Direction = FVector::ForwardVector.RotateAngleAxis(StartAngle + Index * 90.f, FVector::UpVector);
+        FNavLocation Point;
+        const FVector Height(0, 0, 100);
+        const FCollisionQueryParams Query(SCENE_QUERY_STAT(DemonWatchArea), false, this);
+        if (Nav->ProjectPointToNavigation(Area + Direction * 560., Point, FVector(80, 80, 65)) &&
+            FVector::DistSquared2D(Point.Location, Area) >= FMath::Square(StandOff) &&
+            !GetWorld()->LineTraceTestByChannel(Point.Location + Height, Area + Height, ECC_Visibility, Query) &&
+            StartTrick(AI, EPredatorTrick::Stalk, nullptr, Point.Location, Now))
+            return true;
+    }
+    if (BeginSpot(AI, Area, Now, true))
+    {
+        RecordToyAction(Now);
+        NextTrickAt = Now + FMath::Max(1.f, GetIntensityTier().TrickCooldown);
+        LogAwareness(TEXT("toy action=brief look reason=recent evidence"));
+        return true;
+    }
+    return false;
+}
+
+bool AHouseDemon::StartTrick(AAIController& AI, EPredatorTrick Kind, AActor* Target, const FVector& Hint, double Now)
+{
+    if (!CanToy(Now) || !HasToySequenceBudget(Now)) return false;
+    const auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
     FNavLocation Point;
-    if (!Nav || !Nav->ProjectPointToNavigation(Hint, Point, FVector(100, 100, 100)) ||
-        !CompletePath(*this, Point.Location))
+    if (!Nav || !Nav->ProjectPointToNavigation(Hint, Point, FVector(100, 100, 100))) return false;
+    if ((Kind == EPredatorTrick::Stalk || Kind == EPredatorTrick::WatchDoor) &&
+        (!Point.Location.Equals(Hint, 5.) || !IsSearchPointAllowed(Point.Location))) return false;
+    if (!CompletePath(*this, Point.Location))
         return false;
 
     ClearLocalMove();
     ClearDoorWait();
-    const bool bWasChasing = bChasing;
-    if (bWasChasing) GetCharacterMovement()->bCanWalkOffLedges = bWalkedOffLedgesBeforeChase;
-    bChasing = false;
     bInvestigating = false;
     SearchEnds = 0.;
     EvidencePoints.Reset();
@@ -107,12 +215,16 @@ bool AHouseDemon::StartTrick(AAIController& AI, EPredatorTrick Kind, AActor* Tar
     TrickActor = Target;
     TrickExpires = Now + 12.;
     NextTrickAt = Now + FMath::Max(1.f, GetIntensityTier().TrickCooldown);
+    RecordToyAction(Now);
     ResetProgress();
     SetRunning(false);
     static const TCHAR* Names[] = {TEXT("none"), TEXT("door open"), TEXT("door close"),
-        TEXT("move marked pickup"), TEXT("toggle room light"), TEXT("feint"), TEXT("cut ahead")};
+        TEXT("move marked pickup"), TEXT("toggle room light"), TEXT("feint"), TEXT("cut ahead"),
+        TEXT("stalk"), TEXT("watch doorway")};
     LogBehavior(Names[static_cast<uint8>(Kind)]);
-    if (bWasChasing || bChaseVisible) LogChaseEvent(Names[static_cast<uint8>(Kind)]);
+    const TCHAR* Reason = Kind == EPredatorTrick::MovePickup ? TEXT("optional pickup outside player's view") :
+        Kind == EPredatorTrick::ToggleLight ? TEXT("nearby existing room light") : TEXT("recent player evidence");
+    LogAwareness(*FString::Printf(TEXT("toy action=%s reason=%s"), Names[static_cast<uint8>(Kind)], Reason));
     if (FMath::FRand() < GetIntensityTier().CueProbability)
     {
         const FName Cue = Kind == EPredatorTrick::ToggleLight ? FName(TEXT("Flicker")) :
@@ -138,19 +250,13 @@ void AHouseDemon::CancelTrick(AAIController& AI)
 
 bool AHouseDemon::UpdateTricks(AAIController& AI, const APawn* Player, bool bVisible, bool bProtected, double Now)
 {
-    if (bProtected) TrickSafeAfter = Now + 1.5;
-    if ((bVisible || bChasing) && !GetIntensityTier().bAllowDuringChase) return false;
-    const bool bCaptureNear = bVisible && Player &&
-        FVector::DistSquared2D(GetActorLocation(), Player->GetActorLocation()) <= FMath::Square(98.f) &&
-        FMath::Abs(GetActorLocation().Z - Player->GetActorLocation().Z) <= 115.f;
+    if (bProtected || bVisible || !CanToy(Now)) return false;
     const FVector Feet = GetNavAgentLocation();
     if (Trick != EPredatorTrick::None)
     {
-        const bool bFake = Trick == EPredatorTrick::Feint || Trick == EPredatorTrick::CutAhead;
-        if (bProtected || bCaptureNear || Now >= TrickExpires || (bVisible && !bFake && !CarriedPickup.IsValid()))
+        if (Now >= TrickExpires)
         {
-            CancelTrick(AI);
-            LogBehavior(TEXT("trick interrupted"));
+            CancelPacing(AI, TEXT("route timed out"));
             return false;
         }
         if (UpdateDoorTraversal(AI, Player, Now)) return true;
@@ -160,6 +266,14 @@ bool AHouseDemon::UpdateTricks(AAIController& AI, const APawn* Player, bool bVis
         {
             switch (Trick)
             {
+            case EPredatorTrick::Stalk:
+            case EPredatorTrick::WatchDoor:
+            {
+                const auto Area = GetToyArea(Now);
+                CancelTrick(AI);
+                RefreshSearchRestrictions();
+                return Area.IsSet() && BeginSpot(AI, Area.GetValue(), Now, true);
+            }
             case EPredatorTrick::OpenDoor:
                 if (auto* Door = Cast<AHouseDoor>(TrickActor.Get())) Door->RequestOpen();
                 break;
@@ -214,18 +328,23 @@ bool AHouseDemon::UpdateTricks(AAIController& AI, const APawn* Player, bool bVis
             }
             LogBehavior(TEXT("trick route finished"));
         }
-        CancelTrick(AI);
+        if (RouteOutcome != EMoveOutcome::Arrived)
+            CancelPacing(AI, TEXT("route interrupted"));
+        else
+            CancelTrick(AI);
         return false;
     }
 
-    if (bProtected || bCaptureNear || !Player || Now < TrickSafeAfter || Now < NextTrickCheck ||
-        Now < NextTrickAt || WaitingDoor.IsValid() || LocalMode == ELocalMove::DoorCrossing)
+    if (!Player || Now < NextTrickCheck || Now < NextTrickAt || WaitingDoor.IsValid() ||
+        LocalMode == ELocalMove::DoorCrossing || SearchEnds > Now || SpotLookTarget.IsSet() ||
+        !EvidencePoints.IsEmpty() || !HasToySequenceBudget(Now))
         return false;
     NextTrickCheck = Now + 2.;
     const auto& Tier = GetIntensityTier();
-    if (bVisible)
+    const auto Area = GetToyArea(Now);
+    if (Tier.bFakeChase && PreviousSighting.IsSet() && Now - PreviousSightingAt <= ToyEvidenceLifetime &&
+        FMath::FRand() < .4f)
     {
-        if (!Tier.bFakeChase || !bChasing) return false;
         if (!ObservedHeading.IsNearlyZero())
         {
             const FVector Ahead = LastSeen + ObservedHeading * 450.f;
@@ -240,7 +359,8 @@ bool AHouseDemon::UpdateTricks(AAIController& AI, const APawn* Player, bool bVis
                     return true;
             }
         }
-        return StartTrick(AI, EPredatorTrick::Feint, nullptr, Feet + (Feet - LastSeen).GetSafeNormal2D() * 240.f, Now);
+        if (StartTrick(AI, EPredatorTrick::Feint, nullptr,
+            Feet + (Feet - LastSeen).GetSafeNormal2D() * 240.f, Now)) return true;
     }
 
     if (Tier.bDoorTrick && Now - DoorObservedAt < 14.)
@@ -291,7 +411,9 @@ bool AHouseDemon::UpdateTricks(AAIController& AI, const APawn* Player, bool bVis
                 return true;
         }
     }
-    return false;
+    if (!Area.IsSet()) return false;
+    RefreshSearchRestrictions();
+    return TryWatchArea(AI, Area.GetValue(), Now);
 }
 
 void AHouseDemon::UpdateBell(bool bHunting, double Now)

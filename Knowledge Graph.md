@@ -1,6 +1,6 @@
 # Saving Child Knowledge Graph
 
-**Current version:** 0.14.2\
+**Current version:** 0.15.0\
 **Engine:** Unreal Engine 5.4.4  
 **Working title:** Saving Child  
 **Release title:** House Demon
@@ -13,12 +13,15 @@ flowchart TD
     Map --> World["House, doors and pickups"]
     Map --> Demon["House Demon"]
     Demon --> Patrol["Walk between six indoor destinations"]
-    Demon -->|Player in sight| Chase["Walk or run toward player"]
+    Demon --> Awareness["Tiered awareness meter"]
+    Awareness -->|Meter full or standing proximity| Chase["Walk or run toward player"]
     Chase -->|Sight lost| LastSeen["Continue pursuit to the last sighting"]
     LastSeen -->|Player sensed again| Chase
-    LastSeen -->|Arrived| Search["Look around"]
-    Drop -->|Landing outside pursuit| Investigate["Investigate evidence"]
-    Investigate -->|Arrived| Search["Look around"]
+    LastSeen -->|Arrived| Search["Shrinking walk and look checks"]
+    Drop -->|Landing outside pursuit| Noise["Filtered noise events"]
+    Movement -->|Grounded footsteps| Noise
+    Noise --> Investigate["Walk to evidence"]
+    Investigate -->|Arrived| Search
     Investigate -->|Retries exhausted| Patrol
     Investigate -->|Player detected| Chase
     Patrol -->|Door blocks route| DoorWait["Stop, request opening, and resume when clear"]
@@ -34,6 +37,8 @@ flowchart TD
     Unstick -->|Patrol route available| Patrol
     Search -->|Player detected| Chase
     Search -->|Search complete| Patrol
+    Awareness -->|No sight, no chase, meter below 0.5| Pacing["Physical tricks or menace retreat"]
+    Pacing -->|Sight or awareness reaches threshold| Awareness
     Chase -->|Close and visible| Capture["Demon close-up and blackout"]
     Capture --> Recovery["Relocate to a distant indoor patrol point and fade back"]
     Player --> Movement["Walk, look, jump, crouch, prone and sprint"]
@@ -59,9 +64,10 @@ flowchart TD
 | Indoor routes | `Source/SavingChild/HouseNavigationSurface.cpp` and `Scripts/place_house_demon.py` | Supply house triangles to navigation and place reachable ground-floor destinations |
 | Demon stall diagnostics | `Source/SavingChild/HouseDemon.cpp` | `HouseDemon.DebugStalls 1` logs movement context and recovery attempts. Set `0` to turn logging off |
 | Chase steering | `Source/SavingChild/HouseDemonChase.cpp` | 100 cm feelers, wall sliding, last-sighting pursuit, and committed routes. Use `HouseDemon.DebugChase 1` for one line per decision tick and interruption events |
-| Intensity director | `Source/SavingChild/HouseDemonBehavior.cpp` | `HouseDemon.Intensity` selects tiers 1–4. `HouseDemon.DebugBehavior` logs decisions and menace, both set in the console |
-| Hearing | `Source/SavingChild/SavingChild.cpp` and `Source/SavingChild/HouseDemonBehavior.cpp` | First thrown-pickup landing broadcasts a location and timestamp. The listener never receives the thrower's location |
-| Predator tricks | `Source/SavingChild/HouseDemonTricks.cpp` and `Source/SavingChild/SavingChild.cpp` | Physical routes, observed-door evidence, hidden item placement, existing light toggles, and cue hooks. Enable `MovableByDemon` on optional pickups only and `SafeToCloseForTrick` on doors with an alternate usable route |
+| Awareness and intensity | `Source/SavingChild/HouseDemon.cpp` and `Source/SavingChild/HouseDemonBehavior.cpp` | Tiered vision buildup and decay, close and rear sensing before a chase, and randomized menace rests. `HouseDemon.Intensity` selects tiers 1–4. `HouseDemon.DebugAwareness 1` logs meter, menace, hearing, search points, toy choices, and aborts. Default is `0` |
+| Hearing | `Source/SavingChild/HouseDemonAwareness.cpp/.h`, `SavingChild.cpp`, and `HouseDemonBehavior.cpp` | Shared events for steps and first pickup landing. Default ignore kinds include doors, drawers, and lockers. Every emitter may flag its event silent. Hearing produces investigation evidence |
+| Search | `Source/SavingChild/HouseDemonBehavior.cpp` and `HouseDemonAwareness.cpp/.h` | After the lead, pick alternate near and far points on shrinking rings and turn in place for a SPOT. Add a `HouseDemonSearchExclusion` actor and size its box where the demon must never select a target. Tag objective actors `DemonSearchGoal` to reserve a 145 cm gap. Projected WALK targets are checked again after projection |
+| Predator tricks | `Source/SavingChild/HouseDemonTricks.cpp` and `Source/SavingChild/SavingChild.cpp` | Physical routes, watched doorways, stalking past evidence, hidden item placement, existing light toggles, and cue hooks. Tricks and retreats share a three-action sequence budget. Enable `MovableByDemon` on optional pickups only and `SafeToCloseForTrick` on doors with an alternate usable route |
 | Predator locomotion | `Source/SavingChild/HouseDemon.cpp/.h` | Non-chase turn rate defaults to 120 degrees/s. Walk variation defaults to ±15% over six seconds and scales the existing walk cache to match movement |
 | Door traversal | `Source/SavingChild/HouseDemon.cpp/.h` and `Source/SavingChild/SavingChild.cpp/.h` | Route and sight-door checks, editable 0.25 s open delay, swing clearance, timeout, and `OnOpeningStarted` sound hook. Open crossings use the doorway geometry from the closed panel pose. The moving panel keeps physical collision and is excluded from nav generation |
 | Pickup bounce | `Source/SavingChild/HouseDemon.cpp`, `Source/SavingChild/SavingChild.cpp` and `Config/DefaultEngine.ini` | Dedicated demon collider and matching drop response. Player capsule remains clear of dropped items |
@@ -85,6 +91,7 @@ The original project used version 0.1.0. Versions 0.2.0 through 0.4.0 label earl
 
 | Version | Changes | Verification |
 | --- | --- | --- |
+| **0.15.0** | Added tiered awareness, close and rear sensing, stance-based noise, shrinking walk and spot searches, exclusion volumes, objective gaps, and shared limits for non-chase pacing. Kept the standing proximity trigger and established pursuit tuning. | UE 5.4.4 editor target compiled and linked. Static scope and tuning checks passed. Gameplay acceptance tests 1–10 are UNVERIFIED and await user playtests. |
 | **0.14.2** | Made pursuit steering-first and isolated it from patrol, search, hearing, menace retreats and tricks by default. Added short obstacle feelers, a progress-based route escalation, last-sighting pursuit, and chase diagnostics. Loose physics props pass through the movement capsule and retain the separate bounce collider. | UE 5.4.4 editor target compiled and linked. Static tuning, chase priority, collision and file-scope checks passed. Acceptance playtests 1–8 remain pending. |
 | **0.14.1** | Added adjustable non-chase turning and smooth walk pace with synchronized cache playback. Kept the chase gait and timings at baseline. New gesture clips remain pending the upper-body cloth bake and visual review. | UE 5.4 editor build passed. Non-chase pace and gait handoff await playtests. |
 | **0.14.0** | Added cooldown-limited witnessed-door tricks, optional hidden pickup relocation, existing room-light toggles, fake chase routes, and Blueprint cue and bell hooks. Capture restores the selected item at its recorded origin. | UE 5.4 editor build passed. Door, pickup, light, feint, bell and capture regression playtests pending. |

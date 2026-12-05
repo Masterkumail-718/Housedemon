@@ -105,8 +105,6 @@ private:
     double LastPlayerCloseTime = -1.;
 };
 
-DECLARE_MULTICAST_DELEGATE_ThreeParams(FHousePickupLanded, const UWorld*, const FVector&, double);
-
 UCLASS()
 class AHousePickup : public AActor
 {
@@ -114,7 +112,6 @@ class AHousePickup : public AActor
 
 public:
     AHousePickup();
-    static FHousePickupLanded OnThrownPickupLanded;
     const FString& GetItemName() const { return ItemName; }
     FHouseInventoryItem ToInventoryItem() const;
     void ApplyInventoryItem(const FHouseInventoryItem& Item);
@@ -168,6 +165,7 @@ public:
     static constexpr int32 TorchIntensityLevels = 4;
     void ResetToggleSprint() { bSprintToggled = false; }
     FVector GetEyesLocation() const;
+    bool IsProne() const { return bIsProne; }
     bool IsCaptureProtected() const;
     bool IsBeingCaptured() const { return bBeingCaptured; }
     bool BeginCapture(UGeometryCacheComponent* DemonMesh, const TArray<FVector>& Destinations);
@@ -188,6 +186,8 @@ private:
     void ReturnSelectedItemToOrigin();
     void SelectInventorySlot(int32 Slot);
     void UpdateHeldItem(float DeltaSeconds);
+    void UpdateFootsteps(float DeltaSeconds);
+    float FootstepDistance = 0.f;
     void ToggleFlashlight();
     void ToggleCrouch();
     void ToggleProne();

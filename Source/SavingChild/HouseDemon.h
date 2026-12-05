@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "AITypes.h"
 #include "GameFramework/Character.h"
+#include "HouseDemonAwareness.h"
 #include "HouseDemon.generated.h"
 
 class UGeometryCacheComponent;
@@ -23,8 +24,8 @@ struct FHouseDemonIntensityTier
     UPROPERTY(EditAnywhere, Category="Intensity", meta=(ClampMin=".01", ClampMax="1"))
     float NoiseFooledChance = .8f;
 
-    UPROPERTY(EditAnywhere, Category="Intensity", meta=(ClampMin="1", ClampMax="8"))
-    int32 SearchPointCount = 1;
+    UPROPERTY(EditAnywhere, Category="Intensity", meta=(ClampMin="2", ClampMax="3"))
+    int32 SearchPointCount = 2;
 
     UPROPERTY(EditAnywhere, Category="Intensity", meta=(ClampMin="0", ClampMax="1"))
     float CueProbability = .9f;
@@ -44,8 +45,17 @@ struct FHouseDemonIntensityTier
     UPROPERTY(EditAnywhere, Category="Intensity")
     bool bFakeChase = false;
 
+    UPROPERTY(EditAnywhere, Category="Intensity", meta=(ClampMin=".01"))
+    float DetectionFillRate = .85f;
+
+    UPROPERTY(EditAnywhere, Category="Intensity", meta=(ClampMin=".01"))
+    float DetectionDecayRate = .26f;
+
+    UPROPERTY(EditAnywhere, Category="Intensity", meta=(ClampMin="1", Units="s"))
+    float ToySequenceCooldown = 65.f;
+
     UPROPERTY(EditAnywhere, Category="Intensity")
-    bool bAllowDuringChase = false;
+    FVector2D RestSeconds = FVector2D(3., 5.);
 };
 
 UCLASS()
@@ -71,11 +81,17 @@ protected:
     void OnBellAudibilityChanged(bool bAudible);
 
 private:
-    enum class EPredatorTrick : uint8 { None, OpenDoor, CloseDoor, MovePickup, ToggleLight, Feint, CutAhead };
+    enum class EPredatorTrick : uint8 { None, OpenDoor, CloseDoor, MovePickup, ToggleLight, Feint, CutAhead, Stalk, WatchDoor };
     void ObserveDoorEvidence(const APawn& Player, double Now);
     bool UpdateTricks(AAIController& AI, const APawn* Player, bool bVisible, bool bProtected, double Now);
     bool StartTrick(AAIController& AI, EPredatorTrick Kind, AActor* Target, const FVector& Hint, double Now);
     void CancelTrick(AAIController& AI);
+    bool CanToy(double Now) const;
+    void RecordToyAction(double Now);
+    void CancelPacing(AAIController& AI, const TCHAR* Reason);
+    bool TryWatchArea(AAIController& AI, const FVector& Area, double Now);
+    bool HasToySequenceBudget(double Now);
+    TOptional<FVector> GetToyArea(double Now) const;
     void UpdateBell(bool bHunting, double Now);
     bool IsVisibleToPlayer(const APawn& Player, const FVector& Point, const AActor* Target = nullptr) const;
     EPredatorTrick Trick = EPredatorTrick::None;
@@ -95,6 +111,14 @@ private:
     double NextBellRoll = 0.;
     bool bObservedDoorClosed = false;
     bool bBellAudible = false;
+    int32 ToyActionsInSequence = 0;
+    double ToySequenceEnds = 0.;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Intensity", meta=(ClampMin="1"))
+    int32 MaxToyActionsInSequence = 3;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Intensity", meta=(ClampMin="1", Units="s"))
+    float ToyEvidenceLifetime = 26.f;
 
     UPROPERTY(EditAnywhere, Category="Demon|Movement", meta=(ClampMin="1", ClampMax="200", Units="deg/s"))
     float NonChaseTurnRate = 120.f;
@@ -123,12 +147,6 @@ private:
     UPROPERTY(EditAnywhere, Category="Demon|Intensity", meta=(ClampMin="0", ClampMax="1"))
     float MenaceDecayRate = .10f;
 
-    UPROPERTY(EditAnywhere, Category="Demon|Intensity", meta=(ClampMin="0", Units="s"))
-    float MenaceBreatherDuration = 4.f;
-
-    UPROPERTY(EditAnywhere, Category="Demon|Intensity")
-    bool bAllowMenaceDuringChase = false;
-
     const FHouseDemonIntensityTier& GetIntensityTier() const;
     void InitializeIntensity();
     float GetTierDoorDelay() const;
@@ -141,8 +159,11 @@ private:
     double BreatherEnds = 0.;
     bool bHasSighting = false;
 
-    UPROPERTY(EditAnywhere, Category="Demon|Hearing", meta=(ClampMin="1", Units="cm"))
-    float LandingHearingRadius = 900.f;
+    UPROPERTY(EditAnywhere, Category="Demon|Hearing")
+    TMap<EHouseNoise, FHouseNoiseProfile> HearingProfiles;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Hearing")
+    TArray<EHouseNoise> IgnoredNoiseKinds;
 
     UPROPERTY(EditAnywhere, Category="Demon|Hearing", meta=(ClampMin="1", Units="cm"))
     float ImpactSearchRadius = 360.f;
@@ -150,18 +171,59 @@ private:
     UPROPERTY(EditAnywhere, Category="Demon|Search", meta=(ClampMin="1", Units="cm"))
     float LostSightSearchRadius = 500.f;
 
-    void HearLanding(const UWorld* World, const FVector& Location, double Time);
-    void ConsiderLanding(AAIController& AI, double Now, bool bProtected);
-    void BuildSearchPoints(const FVector& Origin, int32 Count, float Radius, bool bCheckCover = false);
-    void PlanLostSightSearch();
+    UPROPERTY(EditAnywhere, Category="Demon|Search", meta=(ClampMin="1", Units="cm"))
+    float SearchInnerGap = 100.f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Search", meta=(ClampMin="1", Units="cm"))
+    float ObjectiveSearchGap = 145.f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Search")
+    FName SearchObjectiveTag = TEXT("DemonSearchGoal");
+
+    UPROPERTY(EditAnywhere, Category="Demon|Awareness", meta=(ClampMin="120", ClampMax="360", Units="deg"))
+    float CloseConeDegrees = 220.f;
+
+    UPROPERTY(EditAnywhere, Category="Demon|Awareness", meta=(ClampMin="0", Units="cm"))
+    float RearCheckRadius = 150.f;
+
+    enum class ESightZone : uint8 { None, Normal, Close, Rear, StandingProximity };
+    enum class ESearchPointKind : uint8 { Search, Spot };
+    struct FSearchPoint { FVector Location; ESearchPointKind Kind; int32 ShrinkStep; bool bLead = false; };
+    struct FHeardEvidence { FHouseNoise Noise; float Score; };
+    void UpdateAwareness(ESightZone Zone, float Exposure, const APawn* Player, double Now);
+    bool IsAwarenessDebugEnabled() const;
+    void LogAwareness(const TCHAR* Message) const;
+    void HearNoise(const UWorld* World, const FHouseNoise& Noise);
+    void ConsiderNoise(AAIController& AI, double Now, bool bProtected);
+    void BuildSearchPoints(const FVector& Origin, int32 Count, float Radius, bool bCheckCover);
+    void PlanLostSightSearch(double Now);
+    void RefreshSearchRestrictions();
+    bool IsSearchPointAllowed(const FVector& Point) const;
+    bool BeginSpot(AAIController& AI, const FVector& FacingPoint, double Now, bool bToy);
+    bool UpdateSpot(double Now);
+    void ClearSpot();
+    void StartLookAround(double Now, float DurationLimit = 0.f);
+    void LogSearchPlan() const;
     bool NextEvidencePoint(AAIController& AI, double Now);
     FVector GetInvestigationGoal() const { return EvidenceGoal.IsSet() ? EvidenceGoal.GetValue() : LastSeen; }
-    TOptional<FVector> HeardLanding;
-    double HeardLandingTime = 0.;
+    TOptional<FHeardEvidence> HeardEvidence;
     TOptional<FVector> EvidenceGoal;
-    TArray<FVector> EvidencePoints;
+    TArray<FSearchPoint> EvidencePoints;
+    TArray<TWeakObjectPtr<AHouseDemonSearchExclusion>> SearchExclusions;
+    TArray<TWeakObjectPtr<AActor>> SearchObjectives;
+    TOptional<FVector> SearchOrigin;
+    TOptional<FVector> SpotLookTarget;
+    double SearchOriginTime = 0.;
+    double SpotTurnEnds = 0.;
+    double NextNoiseResponse = 0.;
+    double LastAwarenessTick = 0.;
+    float DetectionMeter = 0.f;
+    float ActiveEvidenceScore = 0.f;
+    bool bAwarenessVisible = false;
+    bool bEvidenceLead = false;
+    bool bToySpot = false;
 
-    bool SeesPlayer(const APawn& Player, AHouseDoor*& OccludingDoor) const;
+    ESightZone SensePlayer(const APawn& Player, bool bUseMeterCones, float& Exposure) const;
     void UpdateDestination();
     bool TryCapture(ASavingChildCharacter& Player);
     enum class EMoveOutcome : uint8 { None, Moving, Arrived, Partial, Aborted, Failed };

@@ -79,7 +79,7 @@ void AHouseDemon::BeginPlay()
     WalkClip = WalkingDemon->GetGeometryCache();
     WalkingDemon->SetLooping(true);
     WalkingDemon->Play();
-    AHousePickup::OnThrownPickupLanded.AddUObject(this, &AHouseDemon::HearLanding);
+    FHouseNoiseSystem::OnNoise.AddUObject(this, &AHouseDemon::HearNoise);
     ResetProgress();
     if (auto* AI = Cast<AAIController>(GetController()))
         AI->GetPathFollowingComponent()->OnRequestFinished.AddUObject(this, &AHouseDemon::OnRouteFinished);
@@ -89,7 +89,7 @@ void AHouseDemon::BeginPlay()
 void AHouseDemon::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
     if (auto* Pickup = CarriedPickup.Get()) Pickup->EndTrickCarry({});
-    AHousePickup::OnThrownPickupLanded.RemoveAll(this);
+    FHouseNoiseSystem::OnNoise.RemoveAll(this);
     Super::EndPlay(EndPlayReason);
 }
 
@@ -226,6 +226,13 @@ void AHouseDemon::Tick(float DeltaSeconds)
     else
     {
         TickChaseSteering();
+        if (!bChasing && SpotLookTarget.IsSet())
+        {
+            const FRotator Current = GetActorRotation();
+            const float GoalYaw = (SpotLookTarget.GetValue() - GetActorLocation()).Rotation().Yaw;
+            const float Yaw = FMath::FixedTurn(Current.Yaw, GoalYaw, GetCharacterMovement()->RotationRate.Yaw * DeltaSeconds);
+            SetActorRotation(FRotator(0, Yaw, 0));
+        }
     }
     UpdateSearchBlend(DeltaSeconds);
     UpdateBodyMovement(DeltaSeconds);
@@ -290,30 +297,45 @@ void AHouseDemon::UpdateSearchBlend(float DeltaSeconds)
     Sample('W', WalkFrame, 34, 1.f - Alpha);
     Sample('L', SearchTime * 30.f, 134, Alpha);
 }
-bool AHouseDemon::SeesPlayer(const APawn& Player, AHouseDoor*& OccludingDoor) const
+AHouseDemon::ESightZone AHouseDemon::SensePlayer(const APawn& Player, bool bUseMeterCones, float& Exposure) const
 {
-    OccludingDoor = nullptr;
+    Exposure = 0.f;
     const FVector Eyes = GetActorLocation() + FVector(0, 0, 76);
-    FVector Target = Player.GetPawnViewLocation();
-    if (const auto* Character = Cast<ASavingChildCharacter>(&Player))
-        Target = Character->GetEyesLocation();
+    const auto* Character = Cast<ASavingChildCharacter>(&Player);
+    const FVector EyeTarget = Character ? Character->GetEyesLocation() : Player.GetPawnViewLocation();
+    const FVector Delta = EyeTarget - Eyes;
+    if (Delta.SizeSquared() > FMath::Square(SightRange)) return ESightZone::None;
+
     const auto* Body = Cast<ACharacter>(&Player);
     constexpr float AllAngleDetectionDistanceCm = 300.f;
-    const bool NearStandingPlayer = Body && !Body->bIsCrouched &&
-        FVector::DistSquared(GetActorLocation(), Player.GetActorLocation()) <= FMath::Square(AllAngleDetectionDistanceCm);
-    const FVector Delta = Target - Eyes;
-    if (Delta.SizeSquared() > FMath::Square(SightRange) ||
-        (!NearStandingPlayer && FVector::DotProduct(GetActorForwardVector(), Delta.GetSafeNormal2D()) <
-        FMath::Cos(FMath::DegreesToRadians(ViewAngle * .5f))))
-    {
-        return false;
-    }
+    const double ActorDistanceSquared = GetSquaredDistanceTo(&Player);
+    const bool bStandingNear = Body && !Body->bIsCrouched &&
+        ActorDistanceSquared <= FMath::Square(AllAngleDetectionDistanceCm);
+    const double Dot = FVector::DotProduct(GetActorForwardVector(), Delta.GetSafeNormal2D());
+    const bool bNormal = Dot >= FMath::Cos(FMath::DegreesToRadians(ViewAngle * .5f));
+    const bool bClose = bUseMeterCones && ActorDistanceSquared <= FMath::Square(AllAngleDetectionDistanceCm) &&
+        Dot >= FMath::Cos(FMath::DegreesToRadians(CloseConeDegrees * .5f));
+    const bool bRear = bUseMeterCones && Dot < 0. && ActorDistanceSquared <= FMath::Square(RearCheckRadius);
+    if (!bStandingNear && !bNormal && !bClose && !bRear) return ESightZone::None;
+
     FCollisionQueryParams Query(SCENE_QUERY_STAT(DemonSight), true, this);
     Query.AddIgnoredActor(&Player);
-    FHitResult Hit;
-    if (!GetWorld()->LineTraceSingleByChannel(Hit, Eyes, Target, ECC_Visibility, Query)) return true;
-    OccludingDoor = Cast<AHouseDoor>(Hit.GetActor());
-    return false;
+    const bool bEyesVisible = !GetWorld()->LineTraceTestByChannel(Eyes, EyeTarget, ECC_Visibility, Query);
+    if (!bUseMeterCones)
+        return bEyesVisible ? (bStandingNear ? ESightZone::StandingProximity : ESightZone::Normal) : ESightZone::None;
+    if (bStandingNear && bEyesVisible)
+    {
+        Exposure = 1.f;
+        return ESightZone::StandingProximity;
+    }
+
+    // One additional silhouette ray distinguishes partial cover from a
+    // completely visible player. Active pursuit keeps its original eye trace.
+    const FVector BodyTarget = FMath::Lerp(Player.GetNavAgentLocation(), EyeTarget, .55);
+    const bool bBodyVisible = !GetWorld()->LineTraceTestByChannel(Eyes, BodyTarget, ECC_Visibility, Query);
+    if (!bEyesVisible && !bBodyVisible) return ESightZone::None;
+    Exposure = bEyesVisible ? (bBodyVisible ? 1.f : .55f) : .28f;
+    return bClose ? ESightZone::Close : bRear ? ESightZone::Rear : ESightZone::Normal;
 }
 
 AHouseDoor* AHouseDemon::FindBlockingDoor(const FVector& RouteTarget, const APawn* Player, FHitResult& Hit,
@@ -598,66 +620,58 @@ void AHouseDemon::UpdateDestination()
     const double Now = GetWorld()->GetTimeSeconds();
     ChaseDecisionReason = TEXT("holding course");
     ChaseFeelerSummary.Reset();
-    ON_SCOPE_EXIT { LogChaseDecision(Now); };
+    ON_SCOPE_EXIT
+    {
+        LogChaseDecision(Now);
+        if (IsAwarenessDebugEnabled())
+            LogAwareness(*FString::Printf(TEXT("decision visible=%d chasing=%d pending_noise=%d search_points=%d"),
+                bAwarenessVisible, bChasing, HeardEvidence.IsSet(), EvidencePoints.Num()));
+    };
 
     APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
     auto* Character = Cast<ASavingChildCharacter>(Player);
     bChaseVisible = false;
+    bAwarenessVisible = false;
     if (Character && Character->IsBeingCaptured())
     {
         ChaseDecisionReason = TEXT("capture in progress");
         return;
     }
 
-    AHouseDoor* OccludingDoor = nullptr;
     const bool bProtected = Character && Character->IsCaptureProtected();
-    bChaseVisible = Player && !bProtected && SeesPlayer(*Player, OccludingDoor);
-    // The director can build pressure from a proximity bucket. Only sight
-    // or standing proximity supplies a precise location to pursuit.
+    if (bProtected) TrickSafeAfter = Now + 1.5;
+    float Exposure = 0.f;
+    const ESightZone Zone = Player && !bProtected ? SensePlayer(*Player, !bChasing, Exposure) : ESightZone::None;
+    bAwarenessVisible = Zone != ESightZone::None;
+    UpdateAwareness(Zone, Exposure, Player, Now);
+    bChaseVisible = bAwarenessVisible && (bChasing || DetectionMeter >= 1.f);
     const bool bNearby = Player && GetSquaredDistanceTo(Player) <= FMath::Square(MenaceRadius);
-    if (bChaseVisible)
+    if (bAwarenessVisible)
     {
         LastSeen = Player->GetNavAgentLocation();
         bHasSighting = true;
         ObserveDoorEvidence(*Player, Now);
-        HeardLanding.Reset();
-        EvidenceGoal.Reset();
-        EvidencePoints.Reset();
     }
+
+    if (bChasing || bAwarenessVisible || DetectionMeter >= .5f || bProtected)
+        CancelPacing(*AI, bProtected ? TEXT("capture protection") :
+            bChasing ? TEXT("active pursuit") : bAwarenessVisible ? TEXT("player visible") : TEXT("detection threshold"));
 
     if (bChaseVisible || bChasing)
     {
-        const bool bTricksAllowed = GetIntensityTier().bAllowDuringChase;
-        if (Trick != EPredatorTrick::None && !bTricksAllowed)
-        {
-            CancelTrick(*AI);
-            LogChaseEvent(TEXT("cancelled pre-existing trick on pursuit"));
-        }
-        else if (Trick != EPredatorTrick::None && UpdateTricks(*AI, Player, bChaseVisible, bProtected, Now))
-        {
-            ChaseDecisionReason = TEXT("opt-in trick active");
-            return;
-        }
-        if (!bAllowMenaceDuringChase && (BreatherTravelEnds > 0. || BreatherEnds > 0.))
-        {
-            BreatherTravelEnds = BreatherEnds = 0.;
-            LogChaseEvent(TEXT("cancelled pre-existing breather on pursuit"));
-        }
-        else if ((BreatherTravelEnds > 0. || BreatherEnds > 0.) && bAllowMenaceDuringChase &&
-            UpdateMenace(*AI, bChaseVisible, bNearby, bProtected, Now))
-        {
-            ChaseDecisionReason = TEXT("opt-in breather active");
-            return;
-        }
+        HeardEvidence.Reset();
+        EvidenceGoal.Reset();
+        EvidencePoints.Reset();
+        ClearSpot();
         if (!bChasing)
         {
             BeginChase(*AI, Now);
-            ChaseDecisionReason = TEXT("player sensed");
+            ChaseDecisionReason = TEXT("player detected");
         }
-
         if (bChaseVisible && Character && TryCapture(*Character))
         {
             EndChase(*AI);
+            DetectionMeter = 0.f;
             SearchWeight = 0.f;
             SearchPose->SetVisibility(false);
             WalkingDemon->SetVisibility(true);
@@ -668,22 +682,7 @@ void AHouseDemon::UpdateDestination()
             return;
         }
 
-        // These settings are explicit opt-ins. The default chase path never
-        // gives the director, tricks, hearing, search or patrol control.
-        if (UpdateMenace(*AI, bChaseVisible, bNearby, bProtected, Now))
-        {
-            ChaseDecisionReason = TEXT("opt-in breather interrupted pursuit");
-            LogChaseEvent(ChaseDecisionReason);
-            UpdateBell(false, Now);
-            return;
-        }
-        if (bTricksAllowed && UpdateTricks(*AI, Player, bChaseVisible, bProtected, Now))
-        {
-            ChaseDecisionReason = TEXT("opt-in trick interrupted pursuit");
-            UpdateBell(false, Now);
-            return;
-        }
-
+        UpdateMenace(*AI, bAwarenessVisible, bNearby, bProtected, Now);
         constexpr float RunStartDistanceCm = 1000.f;
         const FVector Target = bChaseVisible ? Player->GetActorLocation() :
             LastSeen + FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
@@ -693,8 +692,9 @@ void AHouseDemon::UpdateDestination()
         if (UpdateChase(*AI, Player, Now)) return;
 
         EndChase(*AI);
-        PlanLostSightSearch();
+        PlanLostSightSearch(Now);
         bInvestigating = true;
+        bEvidenceLead = true;
         InvestigationRetries = 0;
         RouteOutcome = EMoveOutcome::Arrived;
         NextRouteAttempt = Now;
@@ -702,16 +702,19 @@ void AHouseDemon::UpdateDestination()
         return;
     }
 
-    if (UpdateMenace(*AI, false, bNearby, bProtected, Now)) return;
-    if (UpdateTricks(*AI, Player, false, bProtected, Now))
+    // Noise can supply evidence, but cannot authorize pursuit.
+    if (!bAwarenessVisible) ConsiderNoise(*AI, Now, bProtected);
+    if (UpdateMenace(*AI, bAwarenessVisible, bNearby, bProtected, Now)) return;
+    if ((!bInvestigating || Trick != EPredatorTrick::None) && !bToySpot &&
+        UpdateTricks(*AI, Player, bAwarenessVisible, bProtected, Now))
     {
         UpdateBell(false, Now);
         return;
     }
-    ConsiderLanding(*AI, Now, bProtected);
     UpdateBell(bInvestigating, Now);
     LogBehavior(bInvestigating ? TEXT("investigate") : SearchEnds > Now ? TEXT("look around") : TEXT("patrol"));
     SetRunning(false);
+    if (UpdateSpot(Now)) return;
     if (UpdateDoorTraversal(*AI, Player, Now)) return;
 
     if (IsRecovering())
@@ -730,6 +733,7 @@ void AHouseDemon::UpdateDestination()
     }
     if (SearchEnds > Now) return;
     SearchEnds = 0.;
+    bToySpot = false;
     if (NextEvidencePoint(*AI, Now)) return;
     UpdatePatrol(*AI, Now);
 }
@@ -851,11 +855,9 @@ void AHouseDemon::UpdateInvestigation(AAIController& AI, double Now)
     {
         bInvestigating = false;
         SightDoor.Reset();
-        if (SearchClip)
-        {
-            if (SearchWeight <= 0.f) SearchTime = 0.f;
-            SearchEnds = Now + SearchClip->CalculateDuration() - SearchTime;
-        }
+        RefreshSearchRestrictions();
+        if ((!EvidenceGoal.IsSet() || bEvidenceLead) && IsSearchPointAllowed(Feet))
+            StartLookAround(Now);
         ResetProgress();
         return;
     }
